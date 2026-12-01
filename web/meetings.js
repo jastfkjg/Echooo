@@ -1,8 +1,9 @@
 import {answerSources,answerTriggers,answerLink} from './answer-sources.js?v=4';
 import {BrowserAnswerSpeech} from './browser-answer-speech.js?v=streaming-3';
 import {mountFindings} from './meeting-findings.js?v=14';
+import {mountFollowups} from './meeting-followups.js';
 import {mountInterventions} from './meeting-interventions.js?v=tracked-gaps-1';
-import {editMeetingKnowledge, reviewMeetingUpdate, newProjectMeeting} from './meeting-project.js?v=project-simple-3';
+import {editMeetingKnowledge, reviewMeetingUpdate, newProjectMeeting} from './meeting-project.js?v=followups-1';
 import {TranscriptUpdates} from './meeting-live.js?v=live-transcript-1';
 import {MeetingAudio} from './meeting-audio.js?v=browser-turns-1';
 import {groupTranscript, recordingContent, speakerName, transcriptMatches, searchParts, playingUtterance, minutesContent, transcriptRecords} from './meeting-transcript.js?v=meeting-transcript-9';
@@ -12,10 +13,12 @@ let current;
 export function leaveMeeting(){current?.dispose();current=null;}
 
 export async function showMeetings({api,shell,openDialog,field,navigate,toast,isCurrent=()=>true},id){
+  const continueMeeting=previous=>newProjectMeeting({api,openDialog,field,previous,onCreate:m=>navigate(`meetings/${m.id}`)});
   if(!id){
     const [meetings,projects]=await Promise.all([api('/meetings'),api('/domains')]);if(!isCurrent())return;
-    shell(`<div class="heading"><div><h1>Meetings</h1></div><button class="btn primary" id="new-meeting">New meeting</button></div>${meetings.length?meetings.map(m=>`<article class="session-row meeting-library-row"><a class="meeting-library-link" href="#meetings/${esc(m.id)}"><h3>${esc(m.title)}</h3><p class="muted">${m.project_name?esc(m.project_name)+' · ':''}${esc(m.status)} · ${new Date(m.created_at*1000).toLocaleString()}</p></a><details class="meeting-menu"><summary aria-label="Manage ${esc(m.title)}">…</summary><div class="meeting-menu-items"><button data-rename-meeting="${m.id}">Rename</button><a href="/api/meetings/${m.id}/export" download>Export meeting</a><button class="danger" data-delete-meeting="${m.id}">Delete meeting…</button></div></details></article>`).join(''):'<div class="empty"><h2>Your meetings will appear here</h2><p>Create a meeting to start recording.</p></div>'}`,'Meetings');
+    shell(`<div class="heading"><div><h1>Meetings</h1></div><button class="btn primary" id="new-meeting">New meeting</button></div>${meetings.length?meetings.map(m=>`<article class="session-row meeting-library-row"><a class="meeting-library-link" href="#meetings/${esc(m.id)}"><h3>${esc(m.title)}</h3><p class="muted">${m.project_name?esc(m.project_name)+' · ':''}${esc(m.status)} · ${new Date(m.created_at*1000).toLocaleString()}</p></a><details class="meeting-menu"><summary aria-label="Manage ${esc(m.title)}">…</summary><div class="meeting-menu-items">${m.status==='ended'&&m.project_name?`<button data-continue-meeting="${m.id}">Continue meeting</button>`:''}<button data-rename-meeting="${m.id}">Rename</button><a href="/api/meetings/${m.id}/export" download>Export meeting</a><button class="danger" data-delete-meeting="${m.id}">Delete meeting…</button></div></details></article>`).join(''):'<div class="empty"><h2>Your meetings will appear here</h2><p>Create a meeting to start recording.</p></div>'}`,'Meetings');
     document.querySelector('#new-meeting').onclick=()=>newProjectMeeting({api,openDialog,field,projects,onCreate:m=>navigate(`meetings/${m.id}`)});
+    document.querySelectorAll('[data-continue-meeting]').forEach(b=>b.onclick=()=>{b.closest('details').open=false;continueMeeting(meetings.find(m=>m.id===b.dataset.continueMeeting));});
     document.querySelectorAll('[data-rename-meeting]').forEach(b=>b.onclick=()=>{const m=meetings.find(m=>m.id===b.dataset.renameMeeting);b.closest('details').open=false;openDialog('Rename meeting',field('title','Meeting title',m.title,'text','required maxlength="120"'),async fd=>{await api(`/meetings/${m.id}`,'PATCH',{title:fd.get('title')});navigate('meetings');});});
     document.querySelectorAll('[data-delete-meeting]').forEach(b=>b.onclick=()=>{const m=meetings.find(m=>m.id===b.dataset.deleteMeeting);b.closest('details').open=false;openDialog('Delete meeting',`<p>Delete <strong>${esc(m.title)}</strong> and all its recordings, transcripts and notes? This cannot be undone.</p>`,async()=>{await api(`/meetings/${m.id}`,'DELETE');navigate('meetings');},'Delete meeting');});
     bindMenus(document.querySelector('.workspace'));return;
@@ -38,7 +41,8 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   const recordingLabel=rid=>rid==='notes'?'Meeting notes':`Recording ${meeting.recordings.findIndex(r=>r.id===rid)+1}`;
   const scope=rid=>`?recording_id=${encodeURIComponent(rid)}`;
   const textOf=u=>u.content.replace(/\s+/g,' ').trim();
-  shell(`<div class="heading meeting-heading"><div><a class="meeting-back" href="#meetings">← All meetings</a><div class="meeting-title-row"><h1>${esc(meeting.title)}</h1><p id="meeting-context"></p></div></div><div class="actions"><button class="btn" id="meeting-end">End meeting</button><details class="meeting-menu"><summary aria-label="More meeting options">…</summary><div class="meeting-menu-items"><button id="meeting-project" aria-haspopup="dialog">Choose project</button><p id="meeting-knowledge-hint" class="muted" role="status" hidden></p><a href="#meetings/${esc(id)}/debug" target="_blank" rel="noopener">Debug</a></div></details></div></div>
+  shell(`<div class="heading meeting-heading"><div><a class="meeting-back" href="#meetings">← All meetings</a><div class="meeting-title-row"><h1>${esc(meeting.title)}</h1><p id="meeting-context"></p></div></div><div class="actions"><button class="btn" id="continue-meeting" hidden>Continue meeting</button><button class="btn" id="meeting-end">End meeting</button><details class="meeting-menu"><summary aria-label="More meeting options">…</summary><div class="meeting-menu-items"><button id="meeting-project" aria-haspopup="dialog">Choose project</button><p id="meeting-knowledge-hint" class="muted" role="status" hidden></p><a href="#meetings/${esc(id)}/debug" target="_blank" rel="noopener">Debug</a></div></details></div></div>
+    <section id="meeting-followups" class="meeting-followups" aria-label="Meeting follow-ups" hidden></section>
     <div class="meeting-controls" aria-label="Choose how to record">
     <section class="meeting-capture" aria-label="Record audio"><div class="meeting-session-bar"><button class="btn primary" id="meeting-record" aria-haspopup="dialog" aria-controls="meeting-recording-dialog">Start recording</button></div><dialog id="meeting-recording-dialog" class="meeting-recording-dialog" aria-labelledby="meeting-recording-title"><div class="dialog-head"><h2 id="meeting-recording-title">Choose audio source</h2><button class="btn" id="close-meeting-recording">Cancel</button></div><div class="meeting-audio-choices"><button class="btn meeting-audio-choice" data-record-source="microphone" autofocus><strong>Microphone only</strong><span>Record your voice or an in-person meeting.</span></button><button class="btn meeting-audio-choice" data-record-source="tab"><strong>Tab + microphone</strong><span>Choose a Chrome tab and enable “Share tab audio”.</span></button></div></dialog><p id="capture-warning" class="meeting-warning" role="status"></p></section><section class="meeting-bot" aria-label="Online meeting"><div class="meeting-method-actions"><button class="btn" id="bot-join">Invite Echooo</button><button class="btn" id="bot-leave" hidden>Leave meeting</button><div id="bot-issue" class="meeting-connection-issue" hidden><button class="meeting-icon-button" id="bot-issue-toggle" aria-label="Connection warning" aria-describedby="bot-error" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10.3 4.9-8 14A2 2 0 0 0 4 22h16a2 2 0 0 0 1.7-3.1l-8-14a2 2 0 0 0-3.4 0Z" transform="translate(0 -2)"/><path d="M12 8v5m0 3h.01"/></svg></button><p id="bot-error" class="meeting-connection-popover" popover="auto" role="tooltip"></p></div></div><p id="bot-status" role="status" aria-live="polite" hidden></p></section></div>
     <section class="meeting-assistant" aria-labelledby="meeting-assistant-title"><div class="meeting-section-heading"><h2 id="meeting-assistant-title">Assistant</h2><div id="bot-agent-controls" class="meeting-agent-controls" hidden><label><input type="checkbox" id="bot-chat-enabled"> Chat replies</label><label><input type="checkbox" id="bot-voice-enabled"> Answer when called</label><button class="btn" id="bot-stop">Stop speaking</button></div><div class="meeting-agent-controls" id="recording-answer-controls"><label><input type="checkbox" role="switch" id="recording-answer-enabled" checked> Answer when called</label><button class="btn" id="recording-answer-stop" disabled hidden>Stop speaking</button></div><a class="meeting-icon-button meeting-voice-settings" href="#settings" target="_blank" rel="noopener" aria-label="Voice settings" title="Voice settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 1.72l-.12.86a2 2 0 0 1-1.18 1.52l-.2.1a2 2 0 0 1-1.9-.18l-.7-.54a2 2 0 0 0-2.64.66l-.22.38a2 2 0 0 0 .64 2.64l.7.54a2 2 0 0 1 .72 1.76v.22a2 2 0 0 1-.72 1.76l-.7.54a2 2 0 0 0-.64 2.64l.22.38a2 2 0 0 0 2.64.66l.7-.54a2 2 0 0 1 1.9-.18l.2.1a2 2 0 0 1 1.18 1.52l.12.86a2 2 0 0 0 2 1.72h.44a2 2 0 0 0 2-1.72l.12-.86a2 2 0 0 1 1.18-1.52l.2-.1a2 2 0 0 1 1.9.18l.7.54a2 2 0 0 0 2.64-.66l.22-.38a2 2 0 0 0-.64-2.64l-.7-.54a2 2 0 0 1-.72-1.76v-.22a2 2 0 0 1 .72-1.76l.7-.54a2 2 0 0 0 .64-2.64l-.22-.38a2 2 0 0 0-2.64-.66l-.7.54a2 2 0 0 1-1.9.18l-.2-.1a2 2 0 0 1-1.18-1.52l-.12-.86A2 2 0 0 0 12.22 2Z"/><circle cx="12" cy="12" r="3"/></svg></a></div><div id="recording-answer-body"><p id="recording-answer-status" role="status" aria-live="polite" hidden></p><div id="recording-answer-content" hidden><p class="meeting-response-label">Latest response</p><p id="recording-answer-text" class="meeting-agent-answer" hidden></p><button class="meeting-text-button" id="recording-answer-sources" hidden>View answer & sources</button> <button class="meeting-text-button" id="recording-answer-expand" aria-expanded="false" aria-controls="recording-answer-text" hidden>Show more</button></div></div></section>
@@ -78,7 +82,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   connectionPopover.ontoggle=()=>{if(!connectionPopover.matches(':popover-open')){connectionPinned=false;connectionToggle.setAttribute('aria-expanded','false');}};
   const browserSpeech=new BrowserAnswerSpeech({
     getContext:()=>context,getCaptureAnchor:()=>captureAnchor,
-    beforePlay:()=>interventionsPanel.stopLocalSpeech(),
+    beforePlay:()=>{followupsPanel.stop();interventionsPanel.stopLocalSpeech();},
     error:message=>{if(!disposed){$('#recording-answer-status').hidden=false;$('#recording-answer-status').textContent=message;}},
     status:packet=>{
       if(disposed)return;
@@ -102,8 +106,14 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   const interventionsPanel=mountInterventions($('#meeting-interventions'),{api,base,refresh,openDialog,showSource,
     openFinding:fid=>{const f=meeting.findings?.find(item=>item.id===fid);if(f?.evidence?.[0])selectRecording(f.evidence[0].recording_id||'notes');setPanel('review');if(!findingsPanel.openFinding(fid))$('#meeting-findings').scrollIntoView({block:'start'});},
     getLocalRecording:()=>!disposed&&!stopping&&capture&&context?.state==='running'&&socket?.readyState===WebSocket.OPEN?captureRecording:null,
-    onLocalSpeech:active=>browserSpeech.guard(active),
+    onLocalSpeech:active=>{if(active)followupsPanel.stop();return browserSpeech.guard(active);},
     });
+  const followupsPanel=mountFollowups($('#meeting-followups'),{api,base,openDialog,field,refresh,toast,botActive,
+    guardLocal:async active=>{
+      if(active)interventionsPanel.stopLocalSpeech();
+      if(socket?.readyState===WebSocket.OPEN)await browserSpeech.guard(active);
+    }});
+  $('#continue-meeting').onclick=()=>continueMeeting({...meeting,project_name:meeting.knowledge.project_name});
   const findingsPanel=mountFindings($('#meeting-findings'),{api,base,refresh,showSource,recordRoot:$('#meeting-approved-record'),getRecordScope:()=>selectedRecording,
     onNextRecording(id){selectRecording(id);setPanel('review');},
     onPending(count){$('#review-count').textContent=` · ${count}`;$('#review-count').hidden=!count;$('#tab-review').setAttribute('aria-label',count?`Review, ${count} awaiting review`:'Review');},
@@ -233,6 +243,8 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     setHTML($('#recording-picker'),options);$('#recording-picker').value=selectedRecording;$('#recording-picker').dispatchEvent(new Event('input'));
     updateHealth();$('.meeting-live-controls').hidden=activePanel!=='transcript'||!socket&&!meeting.recording;
     const completed=meeting.status==='ended',verified=meeting.recordings.find(r=>r.id===selectedRecording)?.transcription;
+    followupsPanel.render(meeting);
+    $('#continue-meeting').hidden=!completed||!meeting.knowledge?.project_id;
     $('#meeting-end').hidden=completed;$('#meeting-record').hidden=completed||botActive();
     $('.meeting-capture').hidden=completed||botActive();
     $('.meeting-bot').hidden=completed&&!botActive();
@@ -663,7 +675,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     $('#recording-answer-expand').textContent=expanded?'Show less':'Show more';
   };
   $('#recording-answer-stop').onclick=()=>browserSpeech.cancelAnswer();
-  const stopBrowserSpeech=()=>browserSpeech.close();window.addEventListener('pagehide',stopBrowserSpeech);
+  const stopBrowserSpeech=()=>{browserSpeech.close();followupsPanel.stop();};window.addEventListener('pagehide',stopBrowserSpeech);
   const recordingDialog=$('#meeting-recording-dialog');
   $('#close-meeting-recording').onclick=()=>recordingDialog.close();
   recordingDialog.addEventListener('close',()=>{if(!disposed&&!$('#meeting-record').disabled)$('#meeting-record').focus({preventScroll:true});});
@@ -701,7 +713,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   const timer=setInterval(()=>{if(socket&&!stopping&&!analysisTask&&captureRecording)updateRecording(captureRecording);},60000);
   const remoteTimer=setInterval(()=>{if(!disposed&&(!socket||meeting.recordings.some(r=>r.transcription?.phase==='verifying')))refresh().catch(()=>{});},3000);
   const unload=e=>{if(socket){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',unload);
-  current={dispose(){disposed=true;window.removeEventListener('pagehide',stopBrowserSpeech);interventionsPanel.dispose();findingsPanel.dispose();eventFeed?.close();clearInterval(timer);clearInterval(remoteTimer);clearTimeout(searchTimer);resizeObserver.disconnect();answerResizeObserver.disconnect();window.removeEventListener('resize',updateDockSpace);window.removeEventListener('wheel',onReadIntent);window.removeEventListener('touchmove',onReadIntent);window.removeEventListener('keydown',onReadIntent);activity.close();answerDialog.close();recordingDialog.close();workspace.removeEventListener('focusin',onFocus);window.removeEventListener('beforeunload',unload);release();flush();$('#meeting-player')?.pause();$('#meeting-source-dialog')?.close();dock.remove();document.documentElement.classList.remove('meeting-open');document.documentElement.style.removeProperty('--meeting-dock-height');document.documentElement.style.removeProperty('--meeting-nav-height');if(socket?.readyState===WebSocket.OPEN)socket.send('stop');else socket?.close();}};
+  current={dispose(){disposed=true;window.removeEventListener('pagehide',stopBrowserSpeech);followupsPanel.dispose();interventionsPanel.dispose();findingsPanel.dispose();eventFeed?.close();clearInterval(timer);clearInterval(remoteTimer);clearTimeout(searchTimer);resizeObserver.disconnect();answerResizeObserver.disconnect();window.removeEventListener('resize',updateDockSpace);window.removeEventListener('wheel',onReadIntent);window.removeEventListener('touchmove',onReadIntent);window.removeEventListener('keydown',onReadIntent);activity.close();answerDialog.close();recordingDialog.close();workspace.removeEventListener('focusin',onFocus);window.removeEventListener('beforeunload',unload);release();flush();$('#meeting-player')?.pause();$('#meeting-source-dialog')?.close();dock.remove();document.documentElement.classList.remove('meeting-open');document.documentElement.style.removeProperty('--meeting-dock-height');document.documentElement.style.removeProperty('--meeting-nav-height');if(socket?.readyState===WebSocket.OPEN)socket.send('stop');else socket?.close();}};
   status(meeting.status==='ended'?'Meeting ended':meeting.recording?'Recording on another page':meeting.recordings.length?'Audio saved':'Ready to record');draw();loadSelectedAudio();
   const route=location.hash.slice(1).split('/').map(decodeURIComponent);
   if(route[2]==='answers'&&route[3])openAnswer(route[3],route[4]==='sources'?route[5]:null);

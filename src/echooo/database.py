@@ -225,6 +225,18 @@ meeting_finding_reviews = owned_table("meeting_finding_reviews", meeting_ref(),
     Column("finding_id", String, ForeignKey("meeting_findings.id", ondelete="CASCADE"), nullable=False),
     Column("action", String, nullable=False), Column("before", JSON, nullable=False),
     Column("after", JSON, nullable=False))
+
+# Findings already persist the draft, its source passages and extracted metadata.
+meeting_followups = owned_table("meeting_followups", meeting_ref(),
+    Column("finding_id", String, ForeignKey("meeting_findings.id", ondelete="CASCADE"), nullable=False, unique=True),
+    Column("project_id", String, ForeignKey("domains.id", ondelete="SET NULL")),
+    Column("finding_revision", Integer, nullable=False), Column("revision", Integer, nullable=False),
+    Column("status", String, nullable=False), Column("edits", JSON, nullable=False))
+meeting_recaps = owned_table("meeting_recaps", meeting_ref(),
+    Column("series_id", String, nullable=False, index=True),
+    Column("previous_id", String, ForeignKey("meetings.id", ondelete="SET NULL")),
+    Column("selection", JSON), Column("skipped", Boolean, nullable=False),
+    Column("revision", Integer, nullable=False), constraints=(UniqueConstraint("meeting_id"),))
 meeting_finding_progress = owned_table("meeting_finding_progress", meeting_ref(),
     Column("processed", JSON, nullable=False), Column("phase", String, nullable=False),
     Column("error", Text, nullable=False),
@@ -259,7 +271,8 @@ OWNED = [assistant_voice_settings, custom_voices, domains, sources, memories, ve
     meetings, recordings, audio_parts, utterances, meeting_sections, recording_summaries, recording_transcriptions, meeting_minutes, meeting_bots,
     meeting_agent_settings, meeting_agent_events, utterance_sources,
     meeting_knowledge, meeting_answer_sources, meeting_answer_checks, meeting_answer_traces, meeting_answer_triggers, meeting_proposal_links, meeting_speech, meeting_findings, meeting_finding_reviews, meeting_finding_progress,
-    meeting_interventions, meeting_intervention_reviews, meeting_intervention_checks, meeting_task_gaps, meeting_intervention_responses, meeting_intervention_findings]
+    meeting_interventions, meeting_intervention_reviews, meeting_intervention_checks, meeting_task_gaps, meeting_intervention_responses, meeting_intervention_findings,
+    meeting_followups, meeting_recaps]
 
 
 class Store:

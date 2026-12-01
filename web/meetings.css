@@ -628,3 +628,14 @@ html:has(.meeting-activity-dialog[open]) { overflow:hidden; }
 @media(max-width:480px){.answer-source-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.answer-source-action-link{grid-column:1/-1;margin-left:0}}
 
 .meeting-answer-source-link{display:block;margin-top:4px;min-height:44px}
+
+.meeting-followups { margin:0 0 20px; padding:14px 18px; border:1px solid var(--line); border-radius:10px; overflow-wrap:anywhere; }
+.meeting-followups summary { cursor:pointer; }
+.meeting-followups [data-list]>summary { font-weight:600; }
+.meeting-followups ul { margin:8px 0 12px; padding-inline-start:1.25rem; }
+.meeting-followups li+li { margin-top:10px; }
+.meeting-followups li p { margin:0; }
+.meeting-followups small,.meeting-followups details details { color:var(--muted); font-size:.85rem; }
+.meeting-followups blockquote { margin:6px 0; padding-inline-start:12px; border-inline-start:2px solid var(--line); }
+.meeting-followups .actions { flex-wrap:wrap; }
+.meeting-followups small+.meeting-text-button { margin-inline-start:12px; }

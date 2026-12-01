@@ -432,7 +432,7 @@ class MeetingAgent:
         self.phase, self.error = 'thinking', ''
         self.answer_stamp = None
         self.change(event, status='thinking')
-        if event['source_key'].startswith('intervention:'):
+        if event['source_key'].startswith(('intervention:', 'recap:')):
             self.speech_scope = None
             # speak() validates after waiting for the floor, immediately before TTS.
             await self.speak(event['request'], event)
@@ -508,6 +508,9 @@ class MeetingAgent:
         if event['source_key'].startswith('intervention:'):
             text = await self.manager.interventions.prepare_speech(self, event)
             self.change(event, response=text)
+        elif event['source_key'].startswith('recap:'):
+            self.manager.followups.guard_speech(self, event)
+            self.change(event, response=text)
         answer_timing.mark(self, event, 'floor_wait_finished')
         self.last_spoken = text
         self.echo_until = time.monotonic() + 90
@@ -523,6 +526,8 @@ class MeetingAgent:
             if rate is not None and rate != chunk.sample_rate:
                 raise ValueError('Speech sample rate changed')
             if rate is None:
+                if event['source_key'].startswith('recap:'):
+                    self.manager.followups.guard_speech(self, event)
                 answer_timing.mark(self, event, 'tts_first_chunk')
                 rate = chunk.sample_rate
                 await self.playback.start(rate)

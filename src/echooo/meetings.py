@@ -31,11 +31,17 @@ from echooo.meeting_speech import speech_transcript
 from echooo.meeting_links import answer_triggers
 from echooo.meeting_browser_answers import BrowserMeetingAnswers, history as browser_answer_history
 from echooo.meeting_findings import MeetingFindings, install_finding_routes, purge_findings
+from echooo import meeting_followups
 
 
 class MeetingInput(Input):
     title: str = Field(min_length=1, max_length=120)
     project_id: str | None = None
+
+
+class NewMeetingInput(MeetingInput):
+    previous_id: str | None = None
+    goal: str = Field(default='', max_length=2000)
 
 
 class UtteranceInput(Input):
@@ -111,6 +117,9 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
     from echooo.meeting_bots import install_meeting_bots
     bots = install_meeting_bots(app, store, settings, transcriptions, captures, owner)
     bots.knowledge = knowledge
+    followups = meeting_followups.MeetingFollowups(store, knowledge, findings, bots)
+    bots.followups = followups
+    meeting_followups.install_routes(app, followups, owner)
     from echooo.meeting_interventions import MeetingInterventions, install_intervention_routes, purge_interventions
     interventions = MeetingInterventions(store, ai, transcriptions.feed, bots, settings.llm_provider != 'mock')
     app.state.meeting_interventions = interventions
@@ -158,15 +167,20 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
                 rec['transcription'].pop('upload_url', None)
                 if rec['transcription']['phase'] in {'live', 'connecting', 'reconnecting'} and mid not in captures:
                     rec['transcription'] = {**rec['transcription'], 'phase': 'interrupted', 'message': 'Recording was interrupted. Saved audio and the existing transcript are available.'}
-            return {**m, 'knowledge': knowledge.view(who, mid), "recording": mid in captures, 'connector': bots.view(who, mid), 'transcription_available': transcriptions.available,
-                "utterances": [{**u, "user_edited": u["id"] in edited} for u in r.list(db.utterances, db.utterances.c.meeting_id == mid)],
+            cfg = knowledge.view(who, mid)
+            extracted = findings.view(who, mid)
+            utterances = r.list(db.utterances, db.utterances.c.meeting_id == mid)
+            review = followups.view(r, m, cfg, extracted['findings'], {u['id']: u for u in utterances})
+            return {**m, 'knowledge': cfg, 'followups': review,
+                "recording": mid in captures, 'connector': bots.view(who, mid), 'transcription_available': transcriptions.available,
+                "utterances": [{**u, "user_edited": u["id"] in edited} for u in utterances],
                 "assistant_utterances": speech_transcript(r, mid, recordings),
                 "answer_checks": r.list(db.meeting_answer_checks, db.meeting_answer_checks.c.meeting_id == mid),
                 "browser_answers": browser_answer_history(bots, who, mid),
                 "sections": r.list(db.meeting_sections, db.meeting_sections.c.meeting_id == mid),
                 "overviews": r.list(db.recording_summaries, db.recording_summaries.c.meeting_id == mid),
                 "minutes": r.list(db.meeting_minutes, db.meeting_minutes.c.meeting_id == mid),
-                "recordings": recordings, **findings.view(who, mid), **interventions.view(who, mid)}
+                "recordings": recordings, **extracted, **interventions.view(who, mid)}
 
     def scoped_records(r, mid, recording_id):
         if recording_id and recording_id != "notes":
@@ -271,14 +285,25 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
             raise Problem('Could not prepare project updates. Your transcript is saved; try again.', 503) from exc
 
     @app.post("/api/meetings", status_code=201)
-    async def create(request: Request, data: MeetingInput):
+    async def create(request: Request, data: NewMeetingInput):
         with store.scope(owner(request)) as r:
-            if data.project_id:
-                need(r.get(db.domains, data.project_id), 'Project')
+            project_id = data.project_id
+            if data.previous_id:
+                previous = need(r.get(db.meetings, data.previous_id), 'Previous meeting')
+                inherited = knowledge.config(r, previous['id'])['project_id']
+                if previous['status'] != 'ended' or not inherited or (project_id and project_id != inherited):
+                    raise Problem('Continue an ended meeting in its original project.', 409)
+                project_id = inherited
+            if project_id:
+                need(r.get(db.domains, project_id), 'Project')
             meeting = r.add(db.meetings, title=data.title, status="active", revision=1)
-            if data.project_id:
-                r.add(db.meeting_knowledge, meeting_id=meeting['id'], project_id=data.project_id,
-                    goal='', reference_ids=[], grants=[], revision=1)
+            if data.previous_id:
+                recap = meeting_followups.settings_for(r, meeting['id'])
+                series = meeting_followups.settings_for(r, data.previous_id)['series_id']
+                meeting_followups.save_version(r, db.meeting_recaps, recap, series_id=series, previous_id=data.previous_id)
+            if project_id or data.goal:
+                r.add(db.meeting_knowledge, meeting_id=meeting['id'], project_id=project_id,
+                    goal=data.goal.strip(), reference_ids=[], grants=[], revision=1)
                 r.log('meeting.knowledge_changed', meeting_id=meeting['id'], revision=1, access='project')
             return meeting
 

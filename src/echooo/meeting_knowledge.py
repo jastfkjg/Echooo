@@ -123,6 +123,9 @@ class MeetingKnowledge:
                 raise Problem('Choose a project before adding reference domains.')
             for did in {data.project_id, *refs} - {None}:
                 need(r.get(db.domains, did), 'Project or reference domain')
+            if data.project_id != cfg['project_id']:
+                for recap in r.list(db.meeting_recaps, db.meeting_recaps.c.meeting_id == mid):
+                    r.remove(db.meeting_recaps, recap['id'])
             values = dict(project_id=data.project_id, goal=data.goal, reference_ids=refs,
                 grants=[], revision=cfg['revision'] + 1)
             if cfg.get('id'):

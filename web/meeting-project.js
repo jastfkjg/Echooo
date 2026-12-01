@@ -2,12 +2,21 @@ const esc = (v='') => String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','
 const available = m => m.visibility === 'shareable' && !m.audiences.length && (!m.expires_at || m.expires_at > Date.now()/1000);
 export const projectOptions = (domains, selected) => '<option value="">No project</option>' + domains.map(d=>`<option value="${esc(d.id)}" ${d.id===selected?'selected':''}>${esc(d.name)}</option>`).join('');
 
-export function newProjectMeeting({api,openDialog,field,projects,onCreate}) {
-  const modal=openDialog('New meeting',field('title','Meeting title','','text','required maxlength="120"')+`
-    <div class="form-field"><label for="new-project">Project <span class="muted">(optional)</span></label><select id="new-project" name="project_id">${projectOptions(projects,null)}</select><p id="new-project-sharing" class="muted" hidden>Uses all shareable project knowledge.</p></div>`,async fd=>{
-      onCreate(await api('/meetings','POST',{title:fd.get('title'),project_id:fd.get('project_id')||null}));
-    },'Create meeting');
-  modal.querySelector('#new-project').onchange=e=>{modal.querySelector('#new-project-sharing').hidden=!e.target.value;};
+export function newProjectMeeting({api,openDialog,field,projects,previous,onCreate}) {
+  const title=field('title','Meeting title',previous?.title||'','text','required maxlength="120"');
+  const project=previous
+    ? `<p class="muted">Continuing ${esc(previous.title)} · ${esc(previous.project_name)}</p>`
+    : `<div class="form-field"><label for="new-project">Project <span class="muted">(optional)</span></label><select id="new-project" name="project_id">${projectOptions(projects,null)}</select><p id="new-project-sharing" class="muted" hidden>Uses all shareable project knowledge.</p></div>`;
+  const goal=field('goal','Meeting goal (optional)','','text','maxlength="2000"');
+  const modal=openDialog(previous?'Continue meeting':'New meeting',title+project+`<div id="new-meeting-goal" ${previous?'':'hidden'}>${goal}</div>`,async fd=>{
+    const projectId=fd.get('project_id')||null;
+    onCreate(await api('/meetings','POST',{title:fd.get('title'),project_id:projectId,
+      previous_id:previous?.id||null,goal:(previous||projectId)?fd.get('goal'):''}));
+  },previous?'Continue meeting':'Create meeting');
+  if(!previous)modal.querySelector('#new-project').onchange=e=>{
+    modal.querySelector('#new-project-sharing').hidden=!e.target.value;
+    modal.querySelector('#new-meeting-goal').hidden=!e.target.value;
+  };
   return modal;
 }
 
