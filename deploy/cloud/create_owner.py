@@ -6,7 +6,6 @@ from pydantic import ValidationError
 
 from echooo.auth import Auth, AuthError
 from echooo.config import Settings
-from echooo.contracts import Credentials
 from echooo.database import Store
 
 
@@ -22,15 +21,12 @@ def main(argv=None):
             raise SystemExit("This workspace is already set up. Use --additional to create another account.")
         name = input("Owner name: ").strip()
         password = getpass("Password: ")
-        if len(password) < 16:
-            raise SystemExit("Use a password of at least 16 characters.")
         if password != getpass("Confirm password: "):
             raise SystemExit("Passwords do not match.")
         try:
-            credentials = Credentials(name=name, password=password)
-            auth.create_owner(credentials.name, credentials.password, first_only=not args.additional)
+            auth.create_owner(name, password, first_only=not args.additional)
         except ValidationError:
-            raise SystemExit("Use a name of 2–60 characters and a password of 16–200 characters.") from None
+            raise SystemExit("Use a name of 2–60 characters and a password of 1–200 characters.") from None
         except AuthError as exc:
             raise SystemExit(str(exc)) from None
         print("Owner created. Sign in through the configured website.")

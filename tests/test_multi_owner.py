@@ -154,7 +154,7 @@ def test_provision_command_keeps_first_only_default_and_hides_passwords(tmp_path
     settings = Settings(database_url=f'sqlite:///{tmp_path}/accounts.db')
     monkeypatch.setattr(command.Settings, 'load', lambda: settings)
     monkeypatch.setattr('builtins.input', lambda _: 'first')
-    monkeypatch.setattr(command, 'getpass', lambda _: 'interactive-password')
+    monkeypatch.setattr(command, 'getpass', lambda _: 'demo-pw')
     command.main([])
     with pytest.raises(SystemExit, match='--additional'):
         command.main([])
@@ -165,11 +165,11 @@ def test_provision_command_keeps_first_only_default_and_hides_passwords(tmp_path
     store = db.Store(settings.database_url)
     try:
         auth = Auth(store)
-        assert auth.login('first', 'interactive-password', 'first')[0]['name'] == 'first'
-        assert auth.login('judge-demo', 'interactive-password', 'second')[0]['name'] == 'judge-demo'
+        assert auth.login('first', 'demo-pw', 'first')[0]['name'] == 'first'
+        assert auth.login('judge-demo', 'demo-pw', 'second')[0]['name'] == 'judge-demo'
     finally:
         store.close()
-    assert 'interactive-password' not in capsys.readouterr().out
+    assert 'demo-pw' not in capsys.readouterr().out
 
 
 def test_failed_workspace_provision_rolls_back_account(client, app, monkeypatch):
