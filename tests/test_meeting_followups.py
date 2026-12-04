@@ -207,3 +207,91 @@ def test_existing_findings_keep_evidence_and_project_boundaries(client, app, oth
     assert configure(client, target['id'], domain(client, 'Unrelated')).is_success
     assert act(client, target, 'speak', card).status_code == 409
     assert not view(client, target)['previous_id']
+
+
+def test_series_search_groups_history_and_previews_only_current_shared_items(client, app, other):
+    team, ops = domain(client, 'Team'), domain(client, 'Ops')
+    support = create(client, 'Support_100% 客服', team)
+    for n in range(6):
+        add_item(client, app, support, f'Who handles ticket {n}?')
+    drafts = ended(client, support)
+    assert review(client, support, 'share', drafts[:5]).is_success
+    assert review(client, support, 'close', view(client, support)['items'][4:5]).is_success
+    renamed = create(client, 'Customer care', previous_id=support['id'])
+    ended(client, renamed)
+    for title, project in [('Architecture', team), ('Staff', ops), ('Projectless', None), ('Operations', ops)]:
+        ended(client, create(client, title, project))
+    create(client, 'Still live', team)
+    ended(other, create(other, 'Support_100% private', domain(other, 'Private')))
+
+    def search(**params):
+        response = client.get('/api/meeting-series', params=params)
+        assert response.is_success, response.text
+        return response.json()
+
+    recent = search()
+    assert recent['has_more'] and [s['title'] for s in recent['series']] == ['Operations', 'Staff', 'Architecture']
+    older = search(offset=3)
+    assert not older['has_more'] and [s['title'] for s in older['series']] == ['Customer care']
+    assert [s['title'] for s in search(project_id=team)['series']] == ['Architecture', 'Customer care']
+    for query in ['sUpPoRt', '客服', '100%', '_', 'Customer care']:
+        row, = search(q=query)['series']
+        assert (row['id'], row['series_id'], row['project_name']) == (renamed['id'], support['id'], 'Team')
+        assert row['matched_title'] == ('Customer care' if query == 'Customer care' else 'Support_100% 客服')
+        assert row['count'] == 4 and row['preview'] == [d['statement'] for d in drafts[:3]]
+    assert search(q='support', project_id=ops)['series'] == []
+    assert not search(q='Still live')['series']
+    assert not search(q='Projectless')['series']
+    with app.state.store.scope(support['owner_id']) as r:
+        u = r.list(db.utterances, db.utterances.c.meeting_id == support['id'])[0]
+        r.change(db.utterances, u['id'], content='Corrected source')
+    row, = search(q='客服')['series']
+    assert row['count'] == 3 and row['preview'] == [d['statement'] for d in drafts[1:4]]
+
+
+def test_link_before_participation_inherits_project_preserves_goal_and_rechecks_scope(client, app, other):
+    team, ops = domain(client, 'Team'), domain(client, 'Ops')
+    source = create(client, 'Support weekly', team)
+    add_item(client, app, source, 'Who owns the report?')
+    assert review(client, source, 'share', ended(client, source)).is_success
+    different = create(client, 'Ops weekly', ops)
+    ended(client, different)
+    new = create(client, 'Host title', goal='Host goal')
+    scoped = create(client, 'Planning', ops)
+    foreign = create(other, 'Private weekly', domain(other, 'Private'))
+    ended(other, foreign)
+    later = create(client, 'Future meeting', team)
+    ended(client, later)
+    rows = client.get('/api/meeting-series', params={'meeting_id': new['id']}).json()['series']
+    assert {s['id'] for s in rows} == {source['id'], different['id']}
+    rows = client.get('/api/meeting-series', params={'meeting_id': scoped['id']}).json()['series']
+    assert [s['id'] for s in rows] == [different['id']]
+
+    def link(m, previous, project, **extra):
+        cfg = client.get(path(m)).json()['knowledge']
+        return client.post(path(m) + '/continuation', json=dict(previous_id=previous['id'], project_id=project,
+            knowledge_revision=cfg['revision'], recap_revision=0) | extra)
+
+    assert link(new, later, team).status_code == 409
+    assert link(new, foreign, team).status_code == 404
+    assert link(scoped, source, team).status_code == 409
+    assert link(new, source, ops).status_code == 409
+    assert link(new, source, team, knowledge_revision=0).status_code == 409
+    assert view(client, new)['can_continue']
+    assert link(new, source, team).is_success
+    saved = client.get(path(new)).json()
+    assert saved['title'] == 'Host title'
+    assert (saved['knowledge']['project_id'], saved['knowledge']['goal']) == (team, 'Host goal')
+    assert not saved['followups']['can_continue'] and saved['followups']['previous_id'] == source['id']
+    assert saved['followups']['opening']['items'][0]['statement'] == 'Who owns the report?'
+    assert link(new, different, ops).status_code == 409
+    assert not view(client, source)['can_continue']
+    assert link(source, different, ops).status_code == 409
+    fresh = create(client, 'No project yet')
+    assert link(fresh, source, team).is_success
+    assert client.get(path(fresh)).json()['knowledge']['project_id'] == team
+    active = create(client, 'In progress', team)
+    client.post(path(active) + '/utterances', json={'content':'The meeting has started.'})
+    assert not view(client, active)['can_continue']
+    assert link(active, source, team).status_code == 409
+    assert view(client, active)['previous_id'] is None

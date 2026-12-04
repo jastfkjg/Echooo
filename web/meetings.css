@@ -639,3 +639,17 @@ html:has(.meeting-activity-dialog[open]) { overflow:hidden; }
 .meeting-followups blockquote { margin:6px 0; padding-inline-start:12px; border-inline-start:2px solid var(--line); }
 .meeting-followups .actions { flex-wrap:wrap; }
 .meeting-followups small+.meeting-text-button { margin-inline-start:12px; }
+
+#meeting-history { margin:-10px 0 12px; }
+#toggle-series, #find-previous-followups { min-height:44px; font-size:14px; }
+.series-picker { min-width:0; margin-bottom:12px; }
+.series-picker .form-field { margin-bottom:8px; }
+.series-status { margin:8px 0; font-size:13px; }
+.series-row { border-top:1px solid var(--line); overflow-wrap:anywhere; }
+.series-row label { display:flex; align-items:flex-start; gap:10px; min-height:44px; padding:10px 4px; margin:0; cursor:pointer; }
+.series-row input[type=radio] { flex:none; width:16px; height:16px; margin:3px 0 0; accent-color:var(--accent); }
+.series-row strong, .series-row small { display:block; }
+.series-row small { color:var(--muted); font-size:13px; line-height:1.5; }
+.series-preview { padding:0 4px 12px 30px; font-size:14px; }
+.series-preview ul { padding-inline-start:18px; margin:0; }
+.series-preview li + li { margin-top:4px; }

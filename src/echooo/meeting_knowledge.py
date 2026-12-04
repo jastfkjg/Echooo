@@ -13,7 +13,7 @@ import time
 from collections import defaultdict
 
 from pydantic import Field
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from echooo import database as db
 from echooo.contracts import Input
@@ -61,6 +61,12 @@ def evidence_valid(r, evidence):
     return bool(evidence)
 
 
+def participation_started(r, mid):
+    tables = (db.recordings, db.utterances, db.meeting_bots, db.meeting_agent_events, db.meeting_proposal_links)
+    activity = [select(t.c.id).where(t.c.owner_id == r.owner, t.c.meeting_id == mid).exists() for t in tables]
+    return r.c.scalar(select(or_(*activity)))
+
+
 class MeetingKnowledge:
     def __init__(self, store, ai):
         self.store, self.ai = store, ai
@@ -101,10 +107,7 @@ class MeetingKnowledge:
                     target = r.get(db.memories, p['target_id']) if p['target_id'] else None
                     drafts.append({**p, 'stale': not evidence_valid(r, link['evidence']),
                         'target_title': target['title'] if target else None})
-            locked = bool(r.list(db.utterances, db.utterances.c.meeting_id == mid) or
-                r.list(db.recordings, db.recordings.c.meeting_id == mid) or
-                r.list(db.meeting_bots, db.meeting_bots.c.meeting_id == mid) or
-                r.list(db.meeting_agent_events, db.meeting_agent_events.c.meeting_id == mid))
+            locked = participation_started(r, mid)
         return {'project_id': cfg['project_id'], 'project_name': project['name'] if project else None,
             'goal': cfg['goal'], 'reference_ids': cfg['reference_ids'], 'revision': cfg['revision'],
             'memory_ids': [m['id'] for m in facts], 'stale_count': 0, 'access': 'project',
@@ -115,8 +118,7 @@ class MeetingKnowledge:
             cfg = self.config(r, mid)
             if data.revision != cfg['revision']:
                 raise Problem('Meeting knowledge changed. Reopen the settings and try again.', 409)
-            if data.project_id != cfg['project_id'] and any(r.list(t, t.c.meeting_id == mid)
-                for t in (db.recordings, db.utterances, db.meeting_bots, db.meeting_agent_events, db.meeting_proposal_links)):
+            if data.project_id != cfg['project_id'] and participation_started(r, mid):
                 raise Problem('Start a new meeting to change projects after recording or participation begins.', 409)
             refs = list(dict.fromkeys(data.reference_ids))
             if not data.project_id and refs:

@@ -30,6 +30,14 @@ def memory_values(data: MemoryInput) -> dict:
     return values
 
 
+def insert_domain(r, data: DomainInput):
+    if r.list(db.domains, db.domains.c.name == data.name):
+        raise Problem("A project with this name already exists.", 409)
+    domain = r.add(db.domains, **data.model_dump())
+    r.log("domain.created", domain_id=domain["id"])
+    return domain
+
+
 class Service:
     def __init__(self, store: db.Store, intelligence: Intelligence):
         self.store, self.ai = store, intelligence
@@ -46,11 +54,7 @@ class Service:
 
     def create_domain(self, owner: str, data: DomainInput) -> dict:
         with self.store.scope(owner) as r:
-            if r.list(db.domains, db.domains.c.name == data.name):
-                raise Problem("A domain with this name already exists.", 409)
-            d = r.add(db.domains, **data.model_dump())
-            r.log("domain.created", domain_id=d["id"])
-            return d
+            return insert_domain(r, data)
 
     def update_domain(self, owner: str, item_id: str, data: DomainInput) -> dict:
         with self.store.scope(owner) as r:

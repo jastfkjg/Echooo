@@ -19,12 +19,12 @@ from echooo import database as db
 from echooo import meeting_debug
 from sqlalchemy import select
 from echooo import meeting_minutes as minutes_rules
-from echooo.contracts import Input
+from echooo.contracts import DomainInput, Input
 from echooo.models import STTEventType
 from echooo.meeting_live import TranscriptWriter, remember, timed_words
 from echooo.meeting_transcription import RecordingTranscriptions, LiveTranscription
 from echooo.providers.factory import create_stt
-from echooo.service import Problem, need
+from echooo.service import Problem, insert_domain, need
 from echooo.auth import AuthError
 from echooo.meeting_knowledge import MeetingKnowledge, KnowledgeInput
 from echooo.meeting_speech import speech_transcript
@@ -41,6 +41,7 @@ class MeetingInput(Input):
 
 class NewMeetingInput(MeetingInput):
     previous_id: str | None = None
+    new_project: DomainInput | None = None
     goal: str = Field(default='', max_length=2000)
 
 
@@ -289,18 +290,17 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
         with store.scope(owner(request)) as r:
             project_id = data.project_id
             if data.previous_id:
-                previous = need(r.get(db.meetings, data.previous_id), 'Previous meeting')
-                inherited = knowledge.config(r, previous['id'])['project_id']
-                if previous['status'] != 'ended' or not inherited or (project_id and project_id != inherited):
-                    raise Problem('Continue an ended meeting in its original project.', 409)
-                project_id = inherited
+                project_id = followups.previous_project(r, data.previous_id, project_id)
             if project_id:
                 need(r.get(db.domains, project_id), 'Project')
+            if data.new_project:
+                if project_id or data.previous_id:
+                    raise Problem('Choose either a new project or an existing project.')
+                project_id = insert_domain(r, data.new_project)['id']
             meeting = r.add(db.meetings, title=data.title, status="active", revision=1)
             if data.previous_id:
                 recap = meeting_followups.settings_for(r, meeting['id'])
-                series = meeting_followups.settings_for(r, data.previous_id)['series_id']
-                meeting_followups.save_version(r, db.meeting_recaps, recap, series_id=series, previous_id=data.previous_id)
+                followups.link_series(r, recap, data.previous_id)
             if project_id or data.goal:
                 r.add(db.meeting_knowledge, meeting_id=meeting['id'], project_id=project_id,
                     goal=data.goal.strip(), reference_ids=[], grants=[], revision=1)
