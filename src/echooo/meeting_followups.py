@@ -1,0 +1,321 @@
+"""Host-reviewed follow-ups are a separate use of the existing, durable findings."""
+import time
+from typing import Literal
+
+from fastapi import Request
+from pydantic import Field
+from sqlalchemy import func, select, update
+
+from echooo import assistant_voice, database as db
+from echooo.contracts import Input
+from echooo.meeting_findings import digest, evidence_current
+from echooo.meeting_retrieval import terms
+from echooo.service import Problem, need
+
+
+class ItemRef(Input):
+    id: str
+    token: str
+
+
+class ItemReview(Input):
+    action: Literal['edit', 'remove', 'share', 'close', 'reopen']
+    items: list[ItemRef] = Field(min_length=1)
+    statement: str | None = Field(default=None, min_length=1, max_length=1000)
+    owner: str | None = Field(default=None, max_length=200)
+    deadline: str | None = Field(default=None, max_length=200)
+
+
+class CardAction(Input):
+    action: Literal['include', 'skip', 'speak', 'played', 'cancel']
+    token: str
+    ids: list[str] = Field(default_factory=list, max_length=3)
+    delivery: Literal['browser', 'meeting'] = 'browser'
+
+
+def changed():
+    return Problem('These follow-ups changed. Refresh and review them again.', 409)
+
+
+def settings_for(r, mid):
+    rows = r.list(db.meeting_recaps, db.meeting_recaps.c.meeting_id == mid)
+    return rows[0] if rows else dict(meeting_id=mid, series_id=mid, previous_id=None,
+        selection=None, skipped=False, revision=0)
+
+
+def save_version(r, table, row, **values):
+    if row.get('id'):
+        result = r.c.execute(update(table).where(table.c.owner_id == r.owner,
+            table.c.id == row['id'], table.c.revision == row['revision']).values(
+                **values, revision=row['revision'] + 1))
+        if result.rowcount != 1:
+            raise changed()
+        return {**row, **values, 'revision': row['revision'] + 1}
+    return r.add(table, **{**row, **values, 'revision': 1})
+
+
+def finding_version(finding):
+    # Approving a finding without changing its content preserves the sharing decision.
+    return digest([finding[k] for k in ('kind', 'statement', 'details', 'evidence')])
+
+
+def candidates(r, meetings, project_id, *, shared=False, findings=None, sources=None):
+    """Only read cited passages. A replacement needs its own sharing decision."""
+    if not meetings:
+        return []
+    records = r.list(db.meeting_followups, db.meeting_followups.c.meeting_id.in_(meetings))
+    saved = {row['finding_id']: row for row in records}
+    if findings is None:
+        findings = r.list(db.meeting_findings, db.meeting_findings.c.meeting_id.in_(meetings))
+    replaced = {f['details'].get('supersedes') for f in findings if f['status'] != 'rejected'}
+    eligible = [f for f in findings if f['kind'] in {'action_item', 'unresolved_question'}
+        and f['status'] != 'rejected' and not f['details'].get('resolved') and f['id'] not in replaced]
+    if shared:
+        eligible = [f for f in eligible if (row := saved.get(f['id'])) and row['status'] == 'open'
+            and row['project_id'] == project_id]
+    if sources is None:
+        ids = {e['utterance_id'] for f in eligible for e in f['evidence']}
+        sources = {u['id']: u for u in r.list(db.utterances, db.utterances.c.id.in_(ids))} if ids else {}
+    items = []
+    for f in eligible:
+        if not f['evidence'] or not evidence_current(f, sources):
+            continue
+        row = saved.get(f['id'], {})
+        if row.get('status') == 'removed':
+            continue
+        version = finding_version(f)
+        current = row.get('edits', {}).get('source_version') == version
+        if shared and not current:
+            continue
+        status = row['status'] if current or row.get('status') == 'closed' else 'draft'
+        if status == 'open' and (not project_id or row.get('project_id') != project_id):
+            status = 'draft'
+        source = meetings[f['meeting_id']]
+        item = dict(id=f['id'], meeting_id=source['id'], meeting_title=source['title'],
+            source_time=source['created_at'], kind=f['kind'], statement=f['statement'],
+            owner=f['details'].get('owner'), deadline=f['details'].get('deadline_text') or f['details'].get('deadline'),
+            status=status, token=digest([f['id'], version, row.get('revision', 0), project_id]))
+        if current:
+            item.update({k: row['edits'][k] for k in ('statement', 'owner', 'deadline') if k in row['edits']})
+        # Legacy human edits can contain metadata beyond the cited conversation.
+        passages = [sources[e['utterance_id']] for e in f['evidence']]
+        for key in ('owner', 'deadline'):
+            value = item[key]
+            if value and not any(value.casefold() in u['content'].casefold()
+                    or key == 'owner' and value == u['speaker'] for u in passages):
+                item[key] = None
+        if not shared:
+            item['evidence'] = [{'quote': e['quote'], 'speaker': e['speaker']} for e in f['evidence']]
+        items.append(item)
+    return items
+
+
+def card_token(mid, revision, cfg, items):
+    return digest([mid, revision, cfg['revision'], [i['token'] for i in items]])
+
+
+def opening(r, meeting, cfg, settings):
+    mid, project = meeting['id'], cfg.get('project_id')
+    if meeting['status'] != 'active' or not project or settings['skipped']:
+        return None
+    linked = settings['series_id'] != mid
+    selection = settings['selection']
+    if not linked and selection is None and not cfg['goal'].strip():
+        return None
+    prefix = f'recap:{settings["revision"]}:'
+    delivery = None
+    if settings['revision']:
+        events = r.list(db.meeting_agent_events, db.meeting_agent_events.c.meeting_id == mid,
+            db.meeting_agent_events.c.source_key.startswith(prefix))
+        delivery = events[-1] if events else None
+        if delivery and delivery['status'] == 'spoken':
+            return None
+    m, k, s, f = db.meetings, db.meeting_knowledge, db.meeting_recaps, db.meeting_followups
+    query = select(m).join(k, k.c.meeting_id == m.c.id).where(m.c.owner_id == r.owner,
+        k.c.owner_id == r.owner, k.c.project_id == project, m.c.status == 'ended',
+        m.c.created_at < meeting['created_at'], select(f.c.id).where(f.c.owner_id == r.owner,
+            f.c.meeting_id == m.c.id, f.c.project_id == project, f.c.status == 'open').exists())
+    if linked:
+        query = query.outerjoin(s, s.c.meeting_id == m.c.id).where(func.coalesce(s.c.series_id, m.c.id) == settings['series_id'])
+    meetings = {row['id']: row for row in r.c.execute(query).mappings()}
+    items = candidates(r, meetings, project, shared=True)
+    # Timed items and more recent meetings come first. A deadline never changes status.
+    items.sort(key=lambda i: (not i['deadline'], -i['source_time']))
+    suggested = not linked and selection is None
+    if suggested:
+        stopwords = {'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'in', 'is', 'of',
+            'on', 'or', 'our', 'that', 'the', 'this', 'to', 'we', 'with'}
+        goal = set(terms(cfg['goal'])) - stopwords
+        scores = {i['id']: len(goal.intersection(terms(i['statement'] + ' ' + i['meeting_title']))) for i in items}
+        items = sorted((i for i in items if scores[i['id']]), key=lambda i: scores[i['id']], reverse=True)
+    elif selection is not None:
+        items = [i for i in items if i['id'] in selection]
+    items = items[:3]
+    if not items:
+        return None
+    token = card_token(mid, settings['revision'], cfg, items)
+    card = dict(mode='suggested' if suggested else 'ready', items=items, token=token)
+    if (delivery and delivery['source_key'] == prefix + token and delivery['status'] in {'queued', 'thinking', 'speaking'}
+            and time.time() - delivery['created_at'] < 180):
+        card['mode'] = 'queued'
+    return card
+
+
+def spoken_text(items):
+    lines = []
+    for item in items:
+        line = item['statement'].rstrip()
+        lines.append(line if line.endswith(('.', '?', '!', '。', '？', '！')) else line + '.')
+        if item['owner'] and item['owner'].casefold() not in line.casefold():
+            lines.append(f"Owner: {item['owner']}.")
+        if item['deadline'] and item['deadline'].casefold() not in line.casefold():
+            lines.append(f"Original deadline: {item['deadline']}.")
+    intro = {1: 'Can we get an update on this follow-up?', 2: 'Can we get an update on these two follow-ups?',
+        3: 'Can we get an update on these three follow-ups?'}
+    return intro[len(items)] + ' ' + ' '.join(lines)
+
+
+class MeetingFollowups:
+    def __init__(self, store, knowledge, findings, bots):
+        self.store, self.knowledge, self.findings, self.bots = store, knowledge, findings, bots
+
+    def view(self, r, meeting, cfg, findings=None, sources=None):
+        mid = meeting['id']
+        settings = settings_for(r, mid)
+        return dict(previous_id=settings['previous_id'],
+            items=candidates(r, {mid: meeting}, cfg.get('project_id'), findings=findings, sources=sources) if meeting['status'] == 'ended' else [],
+            opening=opening(r, meeting, cfg, settings))
+
+    def review(self, who, mid, data):
+        with self.store.scope(who) as r:
+            meeting = need(r.get(db.meetings, mid), 'Meeting')
+            cfg = self.knowledge.config(r, mid)
+            extraction = None
+            if data.action in {'share', 'reopen'}:
+                extraction = self.findings.view(who, mid)
+                progress = extraction['finding_progress']
+                if progress['updating_recordings'] or (self.findings.enabled and progress['pending']):
+                    raise Problem('Finish processing the transcript before sharing follow-ups. Check the Review tab.', 409)
+            view = self.view(r, meeting, cfg, extraction['findings'] if extraction else None)
+            if meeting['status'] == 'ended':
+                items = view['items']
+            elif data.action == 'close' and view['opening'] and view['opening']['mode'] == 'ready':
+                items = view['opening']['items']
+            else:
+                raise changed()
+            available = {i['id']: i for i in items}
+            for ref in data.items:
+                item = available.pop(ref.id, None)
+                if not item or item['token'] != ref.token:
+                    raise changed()
+                allowed = {'share': {'draft'}, 'edit': {'draft', 'open'}, 'remove': {'draft', 'open', 'closed'},
+                    'close': {'open'}, 'reopen': {'closed'}}
+                if item['status'] not in allowed[data.action] or data.action in {'share', 'reopen'} and not cfg['project_id']:
+                    raise changed()
+                finding = need(r.get(db.meeting_findings, ref.id), 'Finding')
+                records = r.list(db.meeting_followups, db.meeting_followups.c.finding_id == ref.id)
+                row = records[0] if records else dict(meeting_id=item['meeting_id'], finding_id=ref.id)
+                version = finding_version(finding)
+                if ref.token != digest([ref.id, version, row.get('revision', 0), cfg['project_id']]):
+                    raise changed()
+                edits = row.get('edits', {})
+                if edits.get('source_version') != version:
+                    edits = {}
+                if data.action == 'edit':
+                    if not data.statement or not data.statement.strip() or len(data.items) != 1:
+                        raise Problem('Enter the follow-up to save.')
+                    edits = {'statement': data.statement.strip()}
+                    for key in ('owner', 'deadline'):
+                        if key not in data.model_fields_set:
+                            edits[key] = item[key]
+                            continue
+                        value = (getattr(data, key) or '').strip() or None
+                        if value and value != item[key]:
+                            sources = [e['quote'] for e in item['evidence']]
+                            if key == 'owner':
+                                sources += [e['speaker'] for e in item['evidence']]
+                            if item['kind'] != 'action_item' or not any(value.casefold() in s.casefold() for s in sources):
+                                raise Problem('Use the owner or deadline stated in the source.')
+                        edits[key] = value
+                status = {'edit': 'draft', 'share': 'open', 'remove': 'removed', 'close': 'closed', 'reopen': 'open'}[data.action]
+                save_version(r, db.meeting_followups, row, edits={**edits, 'source_version': version}, status=status,
+                    finding_revision=finding['revision'], project_id=cfg['project_id'])
+                r.log('meeting.followup_reviewed', meeting_id=mid, finding_id=ref.id, action=data.action, status=status)
+
+    def card(self, r, mid, token, modes):
+        meeting = need(r.get(db.meetings, mid), 'Meeting')
+        settings = settings_for(r, mid)
+        cfg = self.knowledge.config(r, mid)
+        card = opening(r, meeting, cfg, settings)
+        if not card or card['token'] != token or card['mode'] not in modes:
+            raise changed()
+        return meeting, cfg, settings, card
+
+    def guard_speech(self, agent, event):
+        with self.store.scope(agent.who) as r:
+            self.card(r, agent.mid, event['source_key'].split(':')[-1], {'queued'})
+
+    async def act(self, who, mid, data):
+        if data.action in {'played', 'cancel'}:
+            with self.store.scope(who) as r:
+                settings = settings_for(r, mid)
+                events = r.list(db.meeting_agent_events, db.meeting_agent_events.c.meeting_id == mid,
+                    db.meeting_agent_events.c.connection_id == 'browser-recap',
+                    db.meeting_agent_events.c.source_key == f'recap:{settings["revision"]}:{data.token}')
+                if not events or events[0]['status'] != 'speaking':
+                    raise changed()
+                result = r.c.execute(update(db.meeting_agent_events).where(db.meeting_agent_events.c.owner_id == who,
+                    db.meeting_agent_events.c.id == events[0]['id'], db.meeting_agent_events.c.status == 'speaking'
+                    ).values(status='spoken' if data.action == 'played' else 'interrupted'))
+                if result.rowcount != 1:
+                    raise changed()
+            return {}
+        with self.store.scope(who) as r:
+            modes = {'include': {'suggested'}, 'speak': {'ready'}, 'skip': {'ready', 'suggested'}}[data.action]
+            meeting, cfg, settings, card = self.card(r, mid, data.token, modes)
+            if data.action == 'skip':
+                save_version(r, db.meeting_recaps, settings, skipped=True)
+                return {}
+            if data.action == 'include':
+                if not data.ids or not set(data.ids) <= {i['id'] for i in card['items']}:
+                    raise changed()
+                save_version(r, db.meeting_recaps, settings, selection=list(dict.fromkeys(data.ids)))
+                return {}
+        text = spoken_text(card['items'])
+        if data.delivery == 'meeting':
+            row = self.bots.row(who, mid)
+            agent = self.bots.agents.get(row['id']) if row else None
+            if not agent or not agent.valid() or not agent.prefs['voice_enabled'] or not assistant_voice.providers(agent.settings):
+                raise Problem('Connect the meeting bot and enable voice replies to read the recap aloud.', 409)
+        else:
+            self.bots.require_detached(who, mid)
+            provider = assistant_voice.factory(self.store, who, self.bots.settings)
+            try:
+                audio = await assistant_voice.synthesize(provider, text)
+            except Exception as exc:
+                raise Problem('Could not generate the recap audio. Check Assistant voice and try again.', 503) from exc
+            self.bots.require_detached(who, mid)
+        # Claim the exact card after slow synthesis. Two tabs cannot both claim it.
+        with self.store.scope(who) as r:
+            meeting, cfg, settings, card = self.card(r, mid, data.token, {'ready'})
+            settings = save_version(r, db.meeting_recaps, settings)
+            token = card_token(mid, settings['revision'], cfg, card['items'])
+            key = f'recap:{settings["revision"]}:{token}'
+            if data.delivery == 'browser':
+                r.add(db.meeting_agent_events, meeting_id=mid, connection_id='browser-recap', source_key=key,
+                    audience='voice', sender=who, request='Read opening recap', response=text, status='speaking', error='')
+        if data.delivery == 'meeting':
+            await agent.accept(key, text, 'voice', who)
+            return {'queued': True}
+        return {'audio': audio, 'token': token}
+
+
+def install_routes(app, manager, owner):
+    @app.post('/api/meetings/{mid}/followups')
+    async def review(request: Request, mid: str, data: ItemReview):
+        manager.review(owner(request), mid, data)
+        return {'saved': True}
+
+    @app.post('/api/meetings/{mid}/opening')
+    async def opening_action(request: Request, mid: str, data: CardAction):
+        return await manager.act(owner(request), mid, data)

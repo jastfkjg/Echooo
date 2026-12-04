@@ -54,6 +54,36 @@ def test_project_selection_automatically_includes_only_eligible_project_knowledg
     assert client.get('/api/meetings').json()[0]['project_name'] is None
 
 
+def test_create_meeting_and_project_together(client):
+    body = {'title': 'Support weekly', 'new_project': {'name': '  客服  '}, 'goal': 'Review escalations'}
+    response = client.post('/api/meetings', json=body)
+    assert response.status_code == 201, response.text
+    mid = response.json()['id']
+    cfg = client.get(f'/api/meetings/{mid}/knowledge').json()
+    assert (cfg['project_name'], cfg['goal']) == ('客服', 'Review escalations')
+    assert sum(d['name'] == '客服' for d in client.get('/api/domains').json()) == 1
+    assert client.post('/api/meetings', json=body).status_code == 409
+    assert client.post('/api/meetings', json={**body, 'new_project': {'name': '   '}}).status_code == 422
+    assert client.post('/api/meetings', json={**body, 'project_id': cfg['project_id'],
+        'new_project': {'name': 'Unwanted'}}).status_code == 400
+    assert [m['id'] for m in client.get('/api/meetings').json()] == [mid]
+    assert 'Unwanted' not in [d['name'] for d in client.get('/api/domains').json()]
+
+
+def test_inline_project_rolls_back_if_meeting_cannot_be_linked(client, monkeypatch):
+    from echooo.service import Problem
+    add = db.Repository.add
+    def fail_link(repo, table, **values):
+        if table is db.meeting_knowledge:
+            raise Problem('Could not link this meeting.', 409)
+        return add(repo, table, **values)
+    monkeypatch.setattr(db.Repository, 'add', fail_link)
+    result = client.post('/api/meetings', json={'title': 'Weekly', 'new_project': {'name': 'Support'}})
+    assert result.status_code == 409
+    assert client.get('/api/meetings').json() == []
+    assert 'Support' not in [d['name'] for d in client.get('/api/domains').json()]
+
+
 def test_project_lock_reference_grants_and_optimistic_revision(client):
     a,b=domain(client,'A'),domain(client,'B'); ref=memory(client,b)
     m=meeting(client,a);mid=m['id']
