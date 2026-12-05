@@ -1,14 +1,16 @@
 """Host-reviewed follow-ups are a separate use of the existing, durable findings."""
 import time
+from collections import defaultdict
 from typing import Literal
 
-from fastapi import Request
+from fastapi import Query, Request
 from pydantic import Field
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, tuple_, update
 
 from echooo import assistant_voice, database as db
 from echooo.contracts import Input
 from echooo.meeting_findings import digest, evidence_current
+from echooo.meeting_knowledge import lock_meeting, participation_started
 from echooo.meeting_retrieval import terms
 from echooo.service import Problem, need
 
@@ -33,6 +35,19 @@ class CardAction(Input):
     delivery: Literal['browser', 'meeting'] = 'browser'
 
 
+class ContinueMeeting(Input):
+    previous_id: str
+    project_id: str
+    knowledge_revision: int = Field(ge=0)
+    recap_revision: int = Field(ge=0)
+
+
+class RecapSources(Input):
+    source_meeting_ids: list[str]
+    knowledge_revision: int = Field(ge=0)
+    recap_revision: int = Field(ge=0)
+
+
 def changed():
     return Problem('These follow-ups changed. Refresh and review them again.', 409)
 
@@ -40,7 +55,7 @@ def changed():
 def settings_for(r, mid):
     rows = r.list(db.meeting_recaps, db.meeting_recaps.c.meeting_id == mid)
     return rows[0] if rows else dict(meeting_id=mid, series_id=mid, previous_id=None,
-        selection=None, skipped=False, revision=0)
+        selection=None, source_meeting_ids=None, skipped=False, revision=0)
 
 
 def save_version(r, table, row, **values):
@@ -114,13 +129,104 @@ def card_token(mid, revision, cfg, items):
     return digest([mid, revision, cfg['revision'], [i['token'] for i in items]])
 
 
+def project_history(r, project=None, before=None, *, include_unassigned=False):
+    m, k, s, d = db.meetings, db.meeting_knowledge, db.meeting_recaps, db.domains
+    query = (select(m.c.id, m.c.title, m.c.created_at, k.c.project_id, d.c.name.label('project_name'),
+            func.coalesce(s.c.series_id, m.c.id).label('series_id'))
+        .select_from(m).outerjoin(k, (k.c.meeting_id == m.c.id) & (k.c.owner_id == r.owner))
+        .outerjoin(d, (d.c.id == k.c.project_id) & (d.c.owner_id == r.owner))
+        .outerjoin(s, (s.c.meeting_id == m.c.id) & (s.c.owner_id == r.owner))
+        .where(m.c.owner_id == r.owner, m.c.status == 'ended'))
+    if not include_unassigned:
+        query = query.where(d.c.id.is_not(None))
+    if project:
+        query = query.where(k.c.project_id == project)
+    if before is not None:
+        query = query.where(m.c.created_at < before)
+    return query.subquery()
+
+
+def shared_history_items(r, history, *conditions):
+    f = db.meeting_followups.c
+    query = select(history).where(*conditions, select(f.id).where(f.owner_id == r.owner,
+        f.meeting_id == history.c.id, f.project_id == history.c.project_id, f.status == 'open').exists())
+    projects = defaultdict(dict)
+    for row in r.c.execute(query).mappings():
+        projects[row['project_id']][row['id']] = row
+    items = []
+    for project, meetings in projects.items():
+        for item in candidates(r, meetings, project, shared=True):
+            key = (project, meetings[item['meeting_id']]['series_id'])
+            items.append((key, item))
+    # Original deadlines affect ordering only. Never infer completion from a date.
+    items.sort(key=lambda pair: (not pair[1]['deadline'], -pair[1]['source_time'], pair[1]['meeting_id']))
+    return items
+
+
+def list_series(r, project, before, search, offset):
+    history = project_history(r, project, before)
+    h = history.c
+    group = (h.project_id, h.series_id)
+    newest_first = (h.created_at.desc(), h.id.desc())
+    latest = func.row_number().over(partition_by=group, order_by=newest_first)
+    ranked = select(history, latest.label('position'))
+    if search:
+        # Match any title, even when a later meeting renamed the series.
+        matches = h.title.icontains(search, autoescape=True)
+        matched_title = func.first_value(case((matches, h.title))).over(
+            partition_by=group, order_by=(matches.desc(), *newest_first))
+        ranked = ranked.add_columns(matched_title.label('matched_title'))
+    rows = ranked.subquery().c
+    query = select(rows.id, rows.title, rows.created_at, rows.project_id, rows.project_name,
+        rows.series_id).where(rows.position == 1)
+    if search:
+        query = query.add_columns(rows.matched_title).where(rows.matched_title.is_not(None))
+    limit = 12 if search or offset else 3
+    page = r.c.execute(query.order_by(rows.created_at.desc(), rows.id.desc()).offset(offset).limit(limit + 1)).mappings().all()
+    series = {(row['project_id'], row['series_id']): dict(row, count=0, preview=[]) for row in page[:limit]}
+    if series:
+        items = shared_history_items(r, history, tuple_(*group).in_(list(series)))
+        # Each preview contains the same first three items as its opening recap.
+        for key, item in items:
+            result = series[key]
+            result['count'] += 1
+            if len(result['preview']) < 3:
+                result['preview'].append(item['statement'])
+    return {'series': list(series.values()), 'has_more': len(page) > limit}
+
+
+def recap_source_options(r, project, before):
+    history = project_history(r, project, before, include_unassigned=True)
+    h = history.c
+    query = select(h.id, h.title, h.project_name, h.created_at).order_by(h.created_at.desc(), h.id.desc())
+    rows = {m['id']: dict(m, count=0, preview=[]) for m in r.c.execute(query).mappings()}
+    for rank, (_, item) in enumerate(shared_history_items(r, history)):
+        row = rows.get(item['meeting_id'])
+        if row is not None:
+            row['count'] += 1
+            if len(row['preview']) < 3:
+                row['preview'].append(dict(statement=item['statement'], rank=rank))
+    return list(rows.values())
+
+
+def save_sources(r, meeting, project, settings, source_ids):
+    ids = list(dict.fromkeys(source_ids))
+    if ids:
+        history = project_history(r, project, meeting['created_at'], include_unassigned=True)
+        found = r.c.scalars(select(history.c.id).where(history.c.id.in_(ids))).all()
+        if len(found) != len(ids):
+            raise Problem('The available meetings changed. Reopen the meeting list and try again.', 409)
+    save_version(r, db.meeting_recaps, settings, source_meeting_ids=ids, selection=None, skipped=False)
+
+
 def opening(r, meeting, cfg, settings):
     mid, project = meeting['id'], cfg.get('project_id')
-    if meeting['status'] != 'active' or not project or settings['skipped']:
+    sources = settings['source_meeting_ids']
+    if meeting['status'] != 'active' or settings['skipped'] or sources == [] or (sources is None and not project):
         return None
     linked = settings['series_id'] != mid
     selection = settings['selection']
-    if not linked and selection is None and not cfg['goal'].strip():
+    if sources is None and not linked and selection is None and not cfg['goal'].strip():
         return None
     prefix = f'recap:{settings["revision"]}:'
     delivery = None
@@ -130,18 +236,14 @@ def opening(r, meeting, cfg, settings):
         delivery = events[-1] if events else None
         if delivery and delivery['status'] == 'spoken':
             return None
-    m, k, s, f = db.meetings, db.meeting_knowledge, db.meeting_recaps, db.meeting_followups
-    query = select(m).join(k, k.c.meeting_id == m.c.id).where(m.c.owner_id == r.owner,
-        k.c.owner_id == r.owner, k.c.project_id == project, m.c.status == 'ended',
-        m.c.created_at < meeting['created_at'], select(f.c.id).where(f.c.owner_id == r.owner,
-            f.c.meeting_id == m.c.id, f.c.project_id == project, f.c.status == 'open').exists())
-    if linked:
-        query = query.outerjoin(s, s.c.meeting_id == m.c.id).where(func.coalesce(s.c.series_id, m.c.id) == settings['series_id'])
-    meetings = {row['id']: row for row in r.c.execute(query).mappings()}
-    items = candidates(r, meetings, project, shared=True)
-    # Timed items and more recent meetings come first. A deadline never changes status.
-    items.sort(key=lambda i: (not i['deadline'], -i['source_time']))
-    suggested = not linked and selection is None
+    history = project_history(r, project, meeting['created_at'])
+    filters = []
+    if sources is not None:
+        filters.append(history.c.id.in_(sources))
+    elif linked:
+        filters.append(history.c.series_id == settings['series_id'])
+    items = [item for _, item in shared_history_items(r, history, *filters)]
+    suggested = sources is None and not linked and selection is None
     if suggested:
         stopwords = {'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'in', 'is', 'of',
             'on', 'or', 'our', 'that', 'the', 'this', 'to', 'we', 'with'}
@@ -182,9 +284,48 @@ class MeetingFollowups:
     def view(self, r, meeting, cfg, findings=None, sources=None):
         mid = meeting['id']
         settings = settings_for(r, mid)
-        return dict(previous_id=settings['previous_id'],
+        return dict(previous_id=settings['previous_id'], recap_revision=settings['revision'],
+            source_meeting_ids=settings['source_meeting_ids'],
+            can_continue=meeting['status'] == 'active' and settings['series_id'] == mid and not cfg.get('project_locked'),
             items=candidates(r, {mid: meeting}, cfg.get('project_id'), findings=findings, sources=sources) if meeting['status'] == 'ended' else [],
             opening=opening(r, meeting, cfg, settings))
+
+    def previous_project(self, r, previous_id, project, before=None):
+        previous = need(r.get(db.meetings, previous_id), 'Previous meeting')
+        inherited = self.knowledge.config(r, previous_id)['project_id']
+        if previous['status'] != 'ended' or not inherited or (project and project != inherited):
+            raise Problem('Continue an ended meeting in its original project.', 409)
+        if before is not None and previous['created_at'] >= before:
+            raise Problem('Choose a meeting that took place before this one.', 409)
+        return inherited
+
+    def link_series(self, r, settings, previous_id):
+        series = settings_for(r, previous_id)['series_id']
+        save_version(r, db.meeting_recaps, settings, series_id=series, previous_id=previous_id,
+            skipped=False, selection=None, source_meeting_ids=None)
+
+    def attach(self, who, mid, data):
+        with self.store.scope(who) as r:
+            meeting = lock_meeting(r, mid)
+            cfg = self.knowledge.config(r, mid)
+            settings = settings_for(r, mid)
+            if settings['series_id'] != mid:
+                raise Problem('This meeting already belongs to a series.', 409)
+            if meeting['status'] != 'active' or participation_started(r, mid):
+                raise Problem('Choose previous meetings before recording or participation begins.', 409)
+            if cfg['revision'] != data.knowledge_revision or settings['revision'] != data.recap_revision:
+                raise Problem('Meeting settings changed. Reopen the meeting list.', 409)
+            if isinstance(data, RecapSources):
+                save_sources(r, meeting, cfg['project_id'], settings, data.source_meeting_ids)
+                r.log('meeting.recap_sources_changed', meeting_id=mid, count=len(set(data.source_meeting_ids)))
+                return
+            project = self.previous_project(r, data.previous_id, data.project_id, meeting['created_at'])
+            if cfg['project_id'] and project != cfg['project_id']:
+                raise Problem('Choose a meeting from the current project.', 409)
+            # Advance the knowledge revision so a stale settings form cannot undo the link.
+            save_version(r, db.meeting_knowledge, {**cfg, 'meeting_id': mid}, project_id=project)
+            self.link_series(r, settings, data.previous_id)
+            r.log('meeting.series_linked', meeting_id=mid, previous_id=data.previous_id, project_id=project)
 
     def review(self, who, mid, data):
         with self.store.scope(who) as r:
@@ -216,7 +357,8 @@ class MeetingFollowups:
                 records = r.list(db.meeting_followups, db.meeting_followups.c.finding_id == ref.id)
                 row = records[0] if records else dict(meeting_id=item['meeting_id'], finding_id=ref.id)
                 version = finding_version(finding)
-                if ref.token != digest([ref.id, version, row.get('revision', 0), cfg['project_id']]):
+                project = (cfg if item['meeting_id'] == mid else self.knowledge.config(r, item['meeting_id']))['project_id']
+                if ref.token != digest([ref.id, version, row.get('revision', 0), project]):
                     raise changed()
                 edits = row.get('edits', {})
                 if edits.get('source_version') != version:
@@ -239,7 +381,7 @@ class MeetingFollowups:
                         edits[key] = value
                 status = {'edit': 'draft', 'share': 'open', 'remove': 'removed', 'close': 'closed', 'reopen': 'open'}[data.action]
                 save_version(r, db.meeting_followups, row, edits={**edits, 'source_version': version}, status=status,
-                    finding_revision=finding['revision'], project_id=cfg['project_id'])
+                    finding_revision=finding['revision'], project_id=project)
                 r.log('meeting.followup_reviewed', meeting_id=mid, finding_id=ref.id, action=data.action, status=status)
 
     def card(self, r, mid, token, modes):
@@ -311,6 +453,38 @@ class MeetingFollowups:
 
 
 def install_routes(app, manager, owner):
+    @app.get('/api/meeting-recap-sources')
+    async def sources(request: Request, project_id: str | None = None, meeting_id: str | None = None):
+        with manager.store.scope(owner(request)) as r:
+            before = None
+            if meeting_id:
+                before = need(r.get(db.meetings, meeting_id), 'Meeting')['created_at']
+                project_id = manager.knowledge.config(r, meeting_id)['project_id']
+            return recap_source_options(r, project_id, before)
+
+    @app.put('/api/meetings/{mid}/recap-sources')
+    async def set_sources(request: Request, mid: str, data: RecapSources):
+        manager.attach(owner(request), mid, data)
+        return {'saved': True}
+
+    @app.get('/api/meeting-series')
+    async def series(request: Request, q: str = Query(default='', max_length=120),
+            project_id: str | None = None, meeting_id: str | None = None, offset: int = Query(default=0, ge=0)):
+        with manager.store.scope(owner(request)) as r:
+            before = None
+            if meeting_id:
+                before = need(r.get(db.meetings, meeting_id), 'Meeting')['created_at']
+                current = manager.knowledge.config(r, meeting_id)['project_id']
+                if current and project_id and current != project_id:
+                    raise Problem('Choose a meeting from the current project.', 409)
+                project_id = current or project_id
+            return list_series(r, project_id, before, q.strip(), offset)
+
+    @app.post('/api/meetings/{mid}/continuation')
+    async def continue_series(request: Request, mid: str, data: ContinueMeeting):
+        manager.attach(owner(request), mid, data)
+        return {'saved': True}
+
     @app.post('/api/meetings/{mid}/followups')
     async def review(request: Request, mid: str, data: ItemReview):
         manager.review(owner(request), mid, data)

@@ -235,7 +235,7 @@ meeting_followups = owned_table("meeting_followups", meeting_ref(),
 meeting_recaps = owned_table("meeting_recaps", meeting_ref(),
     Column("series_id", String, nullable=False, index=True),
     Column("previous_id", String, ForeignKey("meetings.id", ondelete="SET NULL")),
-    Column("selection", JSON), Column("skipped", Boolean, nullable=False),
+    Column("selection", JSON), Column("source_meeting_ids", JSON), Column("skipped", Boolean, nullable=False),
     Column("revision", Integer, nullable=False), constraints=(UniqueConstraint("meeting_id"),))
 meeting_finding_progress = owned_table("meeting_finding_progress", meeting_ref(),
     Column("processed", JSON, nullable=False), Column("phase", String, nullable=False),
@@ -294,9 +294,10 @@ class Store:
                 connection.execute("PRAGMA journal_mode=WAL")
                 connection.execute("PRAGMA secure_delete=ON")
         metadata.create_all(self.engine)
-        from echooo.migrations import allow_unscoped_private_chats, add_finding_details
+        from echooo.migrations import allow_unscoped_private_chats, add_finding_details, add_recap_sources
         allow_unscoped_private_chats(self.engine)
         add_finding_details(self.engine)
+        add_recap_sources(self.engine)
         # Upgrade existing empty workspaces without moving their data or scopes.
         with self.engine.begin() as c:
             empty_owners = c.execute(select(users.c.id).where(~select(domains.c.id).where(

@@ -9,6 +9,17 @@ import re
 from sqlalchemy import inspect, text
 
 
+def add_recap_sources(engine):
+    """NULL preserves the existing series or goal. An empty list opts out."""
+    with engine.begin() as c:
+        if engine.dialect.name == 'postgresql':
+            c.execute(text('SELECT pg_advisory_xact_lock(76823917)'))
+        else:
+            c.exec_driver_sql('BEGIN IMMEDIATE')
+        if 'source_meeting_ids' not in {col['name'] for col in inspect(c).get_columns('meeting_recaps')}:
+            c.execute(text('ALTER TABLE meeting_recaps ADD COLUMN source_meeting_ids JSON'))
+
+
 def allow_unscoped_private_chats(engine):
     nullable_columns = {"write_domain_id": "VARCHAR", "expires_at": "FLOAT"}
     if engine.dialect.name == 'postgresql':

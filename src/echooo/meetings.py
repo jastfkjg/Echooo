@@ -41,6 +41,7 @@ class MeetingInput(Input):
 
 class NewMeetingInput(MeetingInput):
     previous_id: str | None = None
+    source_meeting_ids: list[str] | None = None
     new_project: DomainInput | None = None
     goal: str = Field(default='', max_length=2000)
 
@@ -290,11 +291,9 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
         with store.scope(owner(request)) as r:
             project_id = data.project_id
             if data.previous_id:
-                previous = need(r.get(db.meetings, data.previous_id), 'Previous meeting')
-                inherited = knowledge.config(r, previous['id'])['project_id']
-                if previous['status'] != 'ended' or not inherited or (project_id and project_id != inherited):
-                    raise Problem('Continue an ended meeting in its original project.', 409)
-                project_id = inherited
+                if data.source_meeting_ids is not None:
+                    raise Problem('Choose a meeting series or individual meetings.')
+                project_id = followups.previous_project(r, data.previous_id, project_id)
             if project_id:
                 need(r.get(db.domains, project_id), 'Project')
             if data.new_project:
@@ -304,8 +303,10 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
             meeting = r.add(db.meetings, title=data.title, status="active", revision=1)
             if data.previous_id:
                 recap = meeting_followups.settings_for(r, meeting['id'])
-                series = meeting_followups.settings_for(r, data.previous_id)['series_id']
-                meeting_followups.save_version(r, db.meeting_recaps, recap, series_id=series, previous_id=data.previous_id)
+                followups.link_series(r, recap, data.previous_id)
+            elif data.source_meeting_ids is not None:
+                recap = meeting_followups.settings_for(r, meeting['id'])
+                meeting_followups.save_sources(r, meeting, project_id, recap, data.source_meeting_ids)
             if project_id or data.goal:
                 r.add(db.meeting_knowledge, meeting_id=meeting['id'], project_id=project_id,
                     goal=data.goal.strip(), reference_ids=[], grants=[], revision=1)
