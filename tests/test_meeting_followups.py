@@ -295,3 +295,99 @@ def test_link_before_participation_inherits_project_preserves_goal_and_rechecks_
     assert not view(client, active)['can_continue']
     assert link(active, source, team).status_code == 409
     assert view(client, active)['previous_id'] is None
+
+
+def test_per_meeting_picker_and_opening_card_match_across_projects(client, app, other):
+    support, platform = domain(client, 'Support'), domain(client, 'Platform')
+    first = create(client, 'Handoff', support)
+    for i in range(4):
+        add_item(client, app, first, f'Who owns ticket {i}?')
+    first_drafts = ended(client, first)
+    assert review(client, first, 'share', first_drafts[:3]).is_success
+    second = create(client, 'Next weekly', previous_id=first['id'])
+    ended(client, second)
+    external = create(client, 'Rollout', platform)
+    add_item(client, app, external, 'Alice will send the rollout plan on Friday.', 'action_item', deadline_text='Friday')
+    assert review(client, external, 'share', ended(client, external)).is_success
+    blank = create(client, 'Projectless')
+    ended(client, blank)
+    live = create(client, 'Ongoing', support)
+    foreign = create(other, 'Private', domain(other, 'Other'))
+    ended(other, foreign)
+
+    rows = client.get('/api/meeting-recap-sources').json()
+    assert [m['id'] for m in rows] == [blank['id'], external['id'], second['id'], first['id']]
+    assert rows[0]['project_name'] is None and rows[0]['count'] == 0
+    within = client.get('/api/meeting-recap-sources', params={'project_id':support}).json()
+    assert [m['count'] for m in within] == [0, 3]
+    assert len(within[1]['preview']) == 3
+    assert 'ticket 3' not in str(rows)
+    picked = [first['id'], external['id']]
+    expected = sorted((i for m in rows if m['id'] in picked for i in m['preview']), key=lambda i:i['rank'])[:3]
+    target = create(client, 'Mixed agenda', source_meeting_ids=picked)
+    detail = client.get(path(target)).json()
+    assert detail['knowledge']['project_id'] is None
+    assert detail['followups']['source_meeting_ids'] == picked
+    card = detail['followups']['opening']
+    assert card['mode'] == 'ready'
+    assert [i['statement'] for i in card['items']] == [i['statement'] for i in expected]
+    assert card['items'][0]['meeting_id'] == external['id']
+    assert review(client, target, 'close', [card['items'][0]]).is_success
+    assert view(client, external)['items'][0]['status'] == 'closed'
+    assert all(i['meeting_id'] == first['id'] for i in view(client, target)['opening']['items'])
+    assert client.delete(path(first)).is_success
+    assert view(client, target)['opening'] is None
+    for invalid in (foreign['id'], live['id'], external['id']):
+        response = client.post('/api/meetings', json={'title':'Invalid source','project_id':support,
+            'source_meeting_ids':[second['id'], invalid]})
+        assert response.status_code == 409
+    assert all(m['title'] != 'Invalid source' for m in client.get('/api/meetings').json())
+
+
+def test_source_edits_preserve_opt_out_and_reject_stale_or_late_changes(client, app):
+    project = domain(client, 'Support')
+    source = create(client, 'Weekly', project)
+    add_item(client, app, source, 'Who is handling ticket triage?')
+    assert review(client, source, 'share', ended(client, source)).is_success
+    target = create(client, 'Planning', project, goal='ticket triage', source_meeting_ids=[])
+    assert view(client, target)['opening'] is None
+    late = create(client, 'Later', project)
+    ended(client, late)
+    assert [m['id'] for m in client.get('/api/meeting-recap-sources', params={'meeting_id':target['id']}).json()] == [source['id']]
+
+    def save(ids, **overrides):
+        detail = client.get(path(target)).json()
+        payload = dict(source_meeting_ids=ids, recap_revision=detail['followups']['recap_revision'],
+            knowledge_revision=detail['knowledge']['revision'])
+        return client.put(path(target)+'/recap-sources', json=payload | overrides)
+
+    assert save([late['id']]).status_code == 409
+    assert save([source['id']], knowledge_revision=0).status_code == 409
+    first_revision = view(client, target)['recap_revision']
+    assert save([source['id'], source['id']]).is_success
+    card = view(client, target)['opening']
+    assert card['mode'] == 'ready' and len(card['items']) == 1
+    assert view(client, target)['source_meeting_ids'] == [source['id']]
+    assert save([], recap_revision=first_revision).status_code == 409
+    assert save([]).is_success
+    assert view(client, target)['opening'] is None
+    assert act(client, target, 'speak', card).status_code == 409
+    assert client.post(path(target)+'/utterances', json={'content':'The meeting has started.'}).is_success
+    assert save([source['id']]).status_code == 409
+
+
+def test_legacy_recap_source_migration_is_repeatable(tmp_path):
+    from sqlalchemy import create_engine
+    from echooo.migrations import add_recap_sources
+
+    engine = create_engine(f'sqlite:///{tmp_path}/old.db')
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql('CREATE TABLE meeting_recaps(id TEXT PRIMARY KEY, selection JSON)')
+            conn.exec_driver_sql("INSERT INTO meeting_recaps VALUES ('legacy', '[1]')")
+        add_recap_sources(engine)
+        add_recap_sources(engine)
+        with engine.connect() as conn:
+            assert conn.exec_driver_sql('SELECT selection, source_meeting_ids FROM meeting_recaps').one() == ('[1]', None)
+    finally:
+        engine.dispose()

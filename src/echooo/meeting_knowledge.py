@@ -67,6 +67,12 @@ def participation_started(r, mid):
     return r.c.scalar(select(or_(*activity)))
 
 
+def lock_meeting(r, mid):
+    meetings = db.meetings
+    query = select(meetings).where(meetings.c.id == mid, meetings.c.owner_id == r.owner).with_for_update()
+    return need(r.c.execute(query).mappings().first(), 'Meeting')
+
+
 class MeetingKnowledge:
     def __init__(self, store, ai):
         self.store, self.ai = store, ai
@@ -115,6 +121,7 @@ class MeetingKnowledge:
 
     def save(self, who, mid, data):
         with self.store.scope(who) as r:
+            lock_meeting(r, mid)
             cfg = self.config(r, mid)
             if data.revision != cfg['revision']:
                 raise Problem('Meeting knowledge changed. Reopen the settings and try again.', 409)

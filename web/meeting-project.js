@@ -1,68 +1,41 @@
-import {mountSeriesPicker, seriesPickerHTML} from './meeting-series.js';
+import {mountRecapPicker, recapPickerHTML} from './meeting-series.js?v=meeting-recap-2';
 
 const esc = (v='') => String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const available = m => m.visibility === 'shareable' && !m.audiences.length && (!m.expires_at || m.expires_at > Date.now()/1000);
 export const projectOptions = (domains, selected) => '<option value="">No project</option>' + domains.map(d=>`<option value="${esc(d.id)}" ${d.id===selected?'selected':''}>${esc(d.name)}</option>`).join('');
 
 export function newProjectMeeting({api,openDialog,field,projects,previous,onCreate}) {
-  const newProjectValue=':new', hint='Choose a project to share follow-ups with future meetings.';
+  const newProjectValue=':new';
   const title=field('title','Meeting title',previous?.title||'','text','required maxlength="120"');
   const project=previous
     ? `<p class="muted">Continuing ${esc(previous.title)} · ${esc(previous.project_name)}</p>`
     : `<div class="form-field"><label for="new-project">Project <span class="muted">(optional)</span></label>
-        <select id="new-project" name="project_id" aria-describedby="new-project-hint">
+        <select id="new-project" name="project_id">
           ${projectOptions(projects,null)}<option value="${newProjectValue}">+ New project…</option>
-        </select><small class="muted" id="new-project-hint">${hint}</small></div>
+        </select></div>
       <div id="inline-project" hidden><div class="form-field">
         <label for="new-project-name">Project name</label>
         <input id="new-project-name" name="project_name" required disabled maxlength="60" autocomplete="off">
         <div id="existing-project" hidden><small id="project-name-conflict">A project with this name already exists.</small>
           <button type="button" class="meeting-text-button">Use existing project</button></div>
       </div></div>`;
-  const goal=field('goal','Meeting goal (optional)','','text','maxlength="2000"');
-  const history=previous?'':`<div id="meeting-history"><button type="button" class="meeting-text-button" id="toggle-series"
-    aria-expanded="false" aria-controls="choose-series">Continue a previous meeting…</button>
-    <div id="choose-series" hidden>${seriesPickerHTML}</div></div>`;
-  let selected=previous;
-  const modal=openDialog(previous?'Continue meeting':'New meeting',title+project+history+`<div id="new-meeting-goal" ${previous?'':'hidden'}>${goal}</div>`,async fd=>{
+  const goal=field('goal','Meeting goal','','text','maxlength="2000"');
+  const goalField=`<details id="new-meeting-goal" ${previous?'':'hidden'}><summary>Meeting goal (optional)</summary>${goal}</details>`;
+  const body=previous ? title+project+goalField
+    : `<div class="recap-basics">${title}${project}</div>${goalField}${recapPickerHTML}`;
+  const modal=openDialog(previous?'Continue meeting':'New meeting',body,async fd=>{
     const choice=fd.get('project_id'), creating=choice===newProjectValue;
-    const data={title:fd.get('title'),project_id:creating?null:choice||null,
-      previous_id:selected?.id||null,goal:selected||choice?fd.get('goal'):''};
+    const data={title:fd.get('title'),project_id:creating?null:choice||null,goal:previous||choice?fd.get('goal'):''};
+    if(previous)data.previous_id=previous.id;
+    else data.source_meeting_ids=picker.selection();
     if(creating)data.new_project={name:fd.get('project_name').trim()};
     onCreate(await api('/meetings','POST',data));
-  },previous?'Continue meeting':'Create meeting');
+  },previous?'Continue meeting':'Create meeting',{className:previous?'':'recap-dialog'});
   if(previous)return modal;
 
   const select=modal.querySelector('#new-project'),name=modal.querySelector('#new-project-name');
-  const titleInput=modal.querySelector('[name=title]'),toggle=modal.querySelector('#toggle-series');
-  const panel=modal.querySelector('#choose-series'),submit=modal.querySelector('button[type=submit]');
-  let projectScope=select.value, suggestedTitle=false;
-  titleInput.addEventListener('input',()=>{suggestedTitle=false;});
-  const picker=mountSeriesPicker(panel.querySelector('.series-picker'),{api,
-    scope:()=>projectScope?{project_id:projectScope}:{},
-    onPreview:series=>{
-      selected=series;
-      if(!titleInput.value||suggestedTitle){
-        titleInput.value=series?.title||'';
-        suggestedTitle=!!series;
-      }
-      if(series&&![...select.options].some(option=>option.value===series.project_id)){
-        select.add(new Option(series.project_name,series.project_id),select.lastElementChild);
-      }
-      select.value=series?.project_id||projectScope;
-      select.dispatchEvent(new Event('input',{bubbles:true}));
-      syncProject();
-      submit.textContent=series?'Create & continue series':'Create meeting';
-    }});
-  toggle.onclick=()=>{
-    panel.hidden=!panel.hidden;
-    toggle.setAttribute('aria-expanded',String(!panel.hidden));
-    toggle.textContent=panel.hidden?'Continue a previous meeting…':'Cancel continuation';
-    if(panel.hidden){picker.clear();return;}
-    picker.load();
-    panel.querySelector('input[type=search]').focus();
-  };
-  const conflict=modal.querySelector('#existing-project'),description=modal.querySelector('#new-project-hint');
+  const picker=mountRecapPicker(modal,{api});
+  const conflict=modal.querySelector('#existing-project');
   const match=()=>projects.find(project=>project.name===name.value.trim());
   function validateName(){
     const duplicate=match();
@@ -82,18 +55,11 @@ export function newProjectMeeting({api,openDialog,field,projects,previous,onCrea
     modal.querySelector('#inline-project').hidden=!creating;
     name.disabled=!creating;
     modal.querySelector('#new-meeting-goal').hidden=!select.value;
-    description.hidden=creating;
-    description.textContent=creating?'':select.value?'Uses all shareable project knowledge.':hint;
-    modal.querySelector('#meeting-history').hidden=creating;
-    if(creating)validateName();
+    picker.load(select.value);
+    if(creating){validateName();name.focus();}
   }
-  select.onchange=()=>{
-    projectScope=select.value;
-    if(projectScope===newProjectValue&&!panel.hidden)toggle.click();
-    else if(!panel.hidden)picker.load();
-    syncProject();
-    if(projectScope===newProjectValue)name.focus();
-  };
+  select.onchange=syncProject;
+  syncProject();
   name.oninput=validateName;
   conflict.querySelector('button').onclick=()=>{
     const existing=match();

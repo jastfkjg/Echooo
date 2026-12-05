@@ -640,16 +640,49 @@ html:has(.meeting-activity-dialog[open]) { overflow:hidden; }
 .meeting-followups .actions { flex-wrap:wrap; }
 .meeting-followups small+.meeting-text-button { margin-inline-start:12px; }
 
-#meeting-history { margin:-10px 0 12px; }
-#toggle-series, #find-previous-followups { min-height:44px; font-size:14px; }
-.series-picker { min-width:0; margin-bottom:12px; }
-.series-picker .form-field { margin-bottom:8px; }
-.series-status { margin:8px 0; font-size:13px; }
-.series-row { border-top:1px solid var(--line); overflow-wrap:anywhere; }
-.series-row label { display:flex; align-items:flex-start; gap:10px; min-height:44px; padding:10px 4px; margin:0; cursor:pointer; }
-.series-row input[type=radio] { flex:none; width:16px; height:16px; margin:3px 0 0; accent-color:var(--accent); }
-.series-row strong, .series-row small { display:block; }
-.series-row small { color:var(--muted); font-size:13px; line-height:1.5; }
-.series-preview { padding:0 4px 12px 30px; font-size:14px; }
-.series-preview ul { padding-inline-start:18px; margin:0; }
-.series-preview li + li { margin-top:4px; }
+#find-previous-followups { min-height:44px; font-size:14px; }
+dialog.recap-dialog { max-width:880px; }
+.recap-dialog .recap-basics { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); gap:0 16px; }
+.recap-basics #inline-project { grid-column:1/-1; }
+.recap-basics .form-field { margin-bottom:10px; }
+#new-meeting-goal { color:var(--muted); margin-bottom:10px; }
+#new-meeting-goal summary { width:fit-content; padding:6px 0; cursor:pointer; font-size:13px; }
+#new-meeting-goal .form-field { margin:5px 0 0; }
+.recap-picker { margin:0 0 18px; min-width:0; }
+.recap-dialog .recap-basics ~ .recap-picker { border-top:1px solid var(--line); padding-top:17px; margin-top:14px; }
+.recap-picker h3 { margin:0; font-size:18px; font-weight:650; letter-spacing:-.4px; }
+.recap-picker h3 small { color:var(--muted); font-weight:400; letter-spacing:0; font-size:13px; }
+.recap-picker .recap-description { margin:5px 0 15px; font-size:14px; line-height:1.5; }
+.recap-columns { display:grid; grid-template-columns:minmax(0,1.28fr) minmax(0,1fr); gap:20px; align-items:start; }
+.recap-heading,.recap-row-heading { display:flex; align-items:baseline; justify-content:space-between; gap:10px; }
+.recap-heading { flex-wrap:wrap; gap:4px 10px; margin-bottom:8px; }
+.recap-picker h4 { margin:0; font-size:14px; font-weight:650; }
+.recap-count { font-size:12px; color:var(--accent); font-variant-numeric:tabular-nums; }
+.recap-list { border:1px solid var(--line); border-radius:9px; overflow:hidden; }
+.recap-list label { display:flex; align-items:flex-start; gap:10px; padding:11px 13px; margin:0; cursor:pointer; }
+.recap-list input[type=checkbox] { flex:0 0 17px; width:17px; height:17px; min-height:0; margin:2px 0 0; padding:0; accent-color:var(--accent); }
+.recap-list .recap-all { min-height:40px; align-items:center; padding-block:7px; color:var(--muted); font-size:13px; background:var(--soft); }
+.recap-list .recap-row { border-top:1px solid var(--line); }
+.recap-row:hover { background:var(--hover); }
+.recap-row-body { flex:1; min-width:0; overflow-wrap:anywhere; }
+.recap-row-heading strong { font-size:14px; font-weight:600; }
+.recap-row small,.recap-card small { color:var(--muted); font-size:12px; }
+.recap-row-heading small { white-space:nowrap; }
+.recap-example,.recap-card small { display:block; }
+.recap-example { margin-top:4px; font-size:13px; line-height:1.5; }
+.recap-example small { color:var(--accent); white-space:nowrap; }
+.recap-card { margin-top:26px; padding:15px 16px; background:color-mix(in srgb,var(--accent) 9%,var(--panel)); border-radius:9px; overflow-wrap:anywhere; }
+.recap-card h4 { color:var(--accent); }
+.recap-card ol { padding-inline-start:20px; margin:10px 0 0; }
+.recap-card li { font-size:14px; line-height:1.45; margin-top:8px; }
+.recap-card [data-total],.recap-card [data-delivery],.recap-status { color:var(--muted); font-size:13px; line-height:1.5; margin:5px 0 0; }
+.recap-card [data-delivery] { margin-top:12px; border-top:1px solid var(--line); padding-top:10px; }
+.recap-status:empty { display:none; }
+.recap-search { margin-bottom:8px; }
+.recap-picker [hidden] { display:none!important; }
+@media(max-width:640px) {
+  .recap-dialog .recap-basics,.recap-columns { grid-template-columns:minmax(0,1fr); }
+  .recap-columns { gap:12px; }
+  .recap-card { margin-top:0; }
+  .recap-list .recap-all { min-height:44px; }
+}
