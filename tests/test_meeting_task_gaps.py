@@ -28,11 +28,104 @@ class TaskModel:
     async def json_call(self, prompt, data, fast=False):
         if 'task_candidates' in data:
             self.review_inputs.append(copy.deepcopy(data))
-            return {'checks': [{'candidate_id': c['id'], 'ready': True, 'same_issue_ids': [],
-                'material_change': any(t['assessment'].get('material_change') for t in c['tasks']),
-                'reason': 'The allocation exchange has concluded.'} for c in data['task_candidates']]}
+            checks = []
+            for c in data['task_candidates']:
+                check = {'candidate_id': c['id'], 'ready': True, 'same_issue_ids': [],
+                    'material_change': any(t['assessment'].get('material_change') for t in c['tasks']),
+                    'reason': 'The allocation exchange has concluded.'}
+                if c['question'] is None:
+                    missing = c['tasks'][0]['assessment']['missing']
+                    clauses = {'owner': 'who will take responsibility', 'timing': 'when should it be ready',
+                               'scope': 'what work does the assignment cover'}
+                    check['question'] = 'For this task, ' + ' and '.join(clauses[k] for k in missing) + '?'
+                checks.append(check)
+            return {'checks': checks}
         self.inputs.append(copy.deepcopy(data))
         return self.result(data)
+
+
+@pytest.mark.parametrize('wrong_field', ['task', 'task_reason', 'question', 'reason'])
+async def test_language_drift_repaired_from_speech_before_publication(governed, wrong_field):
+    a, m = governed
+    with a.store.scope(a.who) as r:
+        first = r.list(db.utterances)[0]
+        r.change(db.utterances, first['id'], content='We need the signed checklist by Monday. 嗯。')
+
+    def result(data):
+        value = assessment(data, readiness='review', propose=True)
+        if 'validation_failure' in data:
+            assert '(en)' in data['validation_failure']
+            return value
+        if wrong_field == 'task':
+            value['task_updates'][0]['task'] = '签署并提交发布清单'
+        elif wrong_field == 'task_reason':
+            value['task_updates'][0]['reason'] = '团队尚未明确由谁负责。'
+        elif wrong_field == 'question':
+            value['proposals'][0]['question'] = 'Who will prepare the 签署并提交发布清单 for the release?'
+        elif wrong_field == 'reason':
+            value['proposals'][0]['reason'] = '团队尚未明确由谁负责。'
+        return value
+
+    m.ai = TaskModel(result)
+    await m.detect(a.who, a.mid)
+    p, = m.view(a.who, a.mid)['interventions']
+    assert len(m.ai.inputs) == 2 and len(m.ai.review_inputs) == 1
+    assert p['question'].isascii() and p['reason'].isascii()
+    assert any('嗯' in e['quote'] for e in p['evidence'])
+
+
+@pytest.mark.parametrize('question, published', [('公告由谁撰写？', True),
+    ('Who will prepare the announcement for the customers?', False)])
+async def test_omitted_question_uses_current_spoken_language(governed, question, published):
+    a, m = governed
+    with a.store.scope(a.who) as r:
+        r.add(db.utterances, meeting_id=a.mid, recording_id=None, speaker='Alice',
+              content='我们需要在周五之前写完客户公告。团队还没有决定由谁负责。', start_ms=4000, end_ms=6000)
+
+    def result(data):
+        value = assessment(data, task='撰写客户公告', readiness='review', missing=['owner'])
+        update = value['task_updates'][0]
+        update['reason'] = '团队还没有确定负责人。'
+        return value
+
+    class Writer(TaskModel):
+        async def json_call(self, prompt, data, fast=False):
+            response = await super().json_call(prompt, data, fast)
+            if 'task_candidates' in data:
+                assert data['task_candidates'][0]['question'] is None
+                response['checks'][0].update(question=question, reason='团队还没有确定负责人。')
+            return response
+
+    m.ai = Writer(result)
+    await m.detect(a.who, a.mid)
+    queue = m.view(a.who, a.mid)['interventions']
+    assert [p['question'] for p in queue] == ([question] if published else [])
+    if published:
+        assert queue[0]['reason'] == '团队还没有确定负责人。'
+
+
+@pytest.mark.parametrize('linked', [True, False])
+async def test_manual_recheck_corrects_saved_wording_in_place(governed, linked):
+    a, m = governed
+    def result(data):
+        value = assessment(data, readiness='review', propose=True)
+        if not linked:
+            value['task_updates'] = value['proposals'][0]['task_refs'] = []
+        return value
+    m.ai = TaskModel(result)
+    await m.detect(a.who, a.mid)
+    saved, = m.view(a.who, a.mid)['interventions']
+    await m.review(a.who, a.mid, saved['id'], Review(action='defer', revision=saved['revision']))
+    with a.store.scope(a.who) as r:
+        r.change(db.meeting_interventions, saved['id'], reason='团队还没有确定项目负责人。')
+    m.force.add((a.who, a.mid))
+    await m.detect(a.who, a.mid)
+    view = m.view(a.who, a.mid)
+    repaired, = view['interventions']
+    assert m.ai.inputs[-1]['existing'][0]['reword']
+    assert repaired['id'] == saved['id'] and repaired['status'] == 'deferred'
+    assert repaired['reason'] == saved['reason']
+    assert view['intervention_reviews'][-1]['action'] == 'refresh'
 
 
 @pytest.mark.parametrize(('status', 'missing', 'readiness'), [

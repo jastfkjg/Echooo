@@ -9,12 +9,14 @@ import shutil
 import time
 import wave
 from collections import defaultdict, deque
+from dataclasses import replace
 
 import httpx
 from sqlalchemy import select
 
 from echooo import database as db
 from echooo.models import STTEventType
+from echooo.providers.factory import create_stt
 from echooo.meeting_live import TranscriptFeed, join_words, timed_words, label_name, invalidate, remember, segments
 from echooo.service import Problem
 
@@ -22,6 +24,11 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 3
 RECONNECT_SECONDS = 1
 FINAL_TIMEOUT = 8
+
+
+def create_meeting_stt(settings, sample_rate):
+    """Follow the speakers in a meeting even if personal dictation uses language hints."""
+    return create_stt(replace(settings, assemblyai_sample_rate=sample_rate, assemblyai_language_codes=()))
 
 
 def missing_passages(result, existing, duration_ms, recording_id):
@@ -190,7 +197,8 @@ class BatchTranscriber:
             try:
                 response = await client.post('/v2/transcript', json={
                     'audio_url': upload_url,
-                    'speech_models': ['universal-3-pro', 'universal-2'],
+                    'speech_models': ['assemblyai-stt-3-7', 'universal-2'],
+                    'disfluencies': False,
                     'speaker_labels': True, 'language_detection': True})
                 response.raise_for_status()
             except httpx.HTTPStatusError as exc:

@@ -22,8 +22,7 @@ from echooo import meeting_minutes as minutes_rules
 from echooo.contracts import DomainInput, Input
 from echooo.models import STTEventType
 from echooo.meeting_live import TranscriptWriter, remember, timed_words
-from echooo.meeting_transcription import RecordingTranscriptions, LiveTranscription
-from echooo.providers.factory import create_stt
+from echooo.meeting_transcription import RecordingTranscriptions, LiveTranscription, create_meeting_stt
 from echooo.service import Problem, insert_domain, need
 from echooo.auth import AuthError
 from echooo.meeting_knowledge import MeetingKnowledge, KnowledgeInput
@@ -824,7 +823,7 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
             phase = 'connecting' if settings.stt_provider != 'mock' else 'unverified'
             rec['transcription'] = transcriptions.state(who, mid, rec['id'], phase=phase, message='')
             if settings.stt_provider != 'mock':
-                live = LiveTranscription(lambda: create_stt(settings), rate, consume, live_state)
+                live = LiveTranscription(lambda: create_meeting_stt(settings, rate), rate, consume, live_state)
                 live.start()
             else:
                 await send({'type': 'warning', 'message': 'Demo mode saves audio but does not transcribe.'})

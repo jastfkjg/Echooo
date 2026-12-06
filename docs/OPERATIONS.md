@@ -206,8 +206,10 @@ and continues while notes are generated. Temporary text is not stored as evidenc
 
 The live provider example uses `balanced`, 160ms minimum silence, 1000ms maximum
 silence and `ASSEMBLYAI_INTERRUPTION_DELAY=0`, with continuous partials explicitly
-enabled even during diarization. `ASSEMBLYAI_LANGUAGE_CODES=zh,en` steers Chinese/
-English recognition; leave it empty for unrestricted supported languages.
+enabled even during diarization. Browser and bot meeting recordings follow the
+languages in the audio automatically, including on reconnect. For voice rooms,
+leave `ASSEMBLYAI_LANGUAGE_CODES` empty for automatic recognition or set it to
+deliberately steer recognition toward known languages.
 `ASSEMBLYAI_KEYTERMS` is a comma-separated vocabulary (up to 100 terms), and
 `ASSEMBLYAI_PROMPT` optionally describes the meeting domain (up to 1750 characters).
 Restart the app after changing environment settings. AssemblyAI still controls

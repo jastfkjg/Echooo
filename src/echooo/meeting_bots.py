@@ -13,7 +13,6 @@ import logging
 import re
 import secrets
 import time
-from dataclasses import replace
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, parse_qs
 
@@ -24,11 +23,10 @@ from sqlalchemy import select
 
 from echooo import database as db
 from echooo.contracts import Input
-from echooo.meeting_transcription import LiveTranscription
+from echooo.meeting_transcription import LiveTranscription, create_meeting_stt
 from echooo.meeting_agent import MeetingAgent
 from echooo.models import STTEventType
 from echooo.meeting_live import TranscriptWriter
-from echooo.providers.factory import create_stt
 from echooo.service import Problem, need
 
 logger = logging.getLogger(__name__)
@@ -182,8 +180,7 @@ class BotRecording:
             agent.recording_id = self.rec['id']
         self.live = None
         if manager.settings.stt_provider != 'mock':
-            stt_settings = replace(manager.settings, assemblyai_sample_rate=RATE)
-            self.live = LiveTranscription(lambda: create_stt(stt_settings), RATE, self.consume, self.state,
+            self.live = LiveTranscription(lambda: create_meeting_stt(manager.settings, RATE), RATE, self.consume, self.state,
                 agent_context='')
             self.live.start()
 

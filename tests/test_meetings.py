@@ -226,7 +226,11 @@ def test_live_stt_speaker_timestamp_without_agent_reply(client, app, monkeypatch
                 yield await self.queue.get()
         async def close(self):
             pass
-    monkeypatch.setattr('echooo.meetings.create_stt', lambda settings: FakeSTT())
+    def provider(settings):
+        assert not settings.assemblyai_language_codes
+        return FakeSTT()
+    monkeypatch.setattr('echooo.meeting_transcription.create_stt', provider)
+    app.state.service.ai.settings.assemblyai_language_codes = ('zh', 'en')
     app.state.service.ai.settings.stt_provider = 'assemblyai'
     m=client.post('/api/meetings',json={'title':'Live'}).json()
     with client.websocket_connect('/ws/meetings/'+m['id']) as ws:

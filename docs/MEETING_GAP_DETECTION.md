@@ -147,11 +147,9 @@ Uncertain/actively answered tasks retain the bounded fallback; speech still need
 host approval and its existing current-context check.
 
 Live testing exposed another omission: the model could mark tasks ready but return
-no question text. The pipeline now renders a standard question from the validated
-semantic missing fields in that case, quoting the task name unchanged. This English
-fallback does not classify speech, invent fields, or override a wait assessment.
-It goes through the same independent review, evidence, disposition and duplicate
-guards as model-authored wording. Model wording takes precedence when present.
+no question text. The independent review now writes the missing question from the
+validated gaps and cited discussion, in the language of that discussion. The server
+checks generated questions and reasons against the cited speech before publication.
 Questions already handled by the host stay suppressed; changed remaining gaps can
 refresh a pending/saved question without losing its identity or deferral.
 

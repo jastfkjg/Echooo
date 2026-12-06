@@ -215,7 +215,9 @@ async def test_batch_api_upload_contract_and_polling(monkeypatch):
         if request.method=='POST':
             payload=json.loads(request.content)
             assert payload['speaker_labels'] and payload['language_detection']
-            assert payload['speech_models']==['universal-3-pro','universal-2']
+            assert payload['speech_models']==['assemblyai-stt-3-7','universal-2']
+            assert not payload['disfluencies']
+            assert 'language_code' not in payload and 'language_codes' not in payload
             return httpx.Response(200,json={'id':'job'})
         return httpx.Response(200,json={'status':'completed','text':'','words':[]})
     provider=BatchTranscriber(Settings(assemblyai_api_key='test'))

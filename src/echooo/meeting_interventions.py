@@ -17,6 +17,7 @@ from echooo import database as db
 from echooo.assistant_voice import providers as speech_providers
 from echooo.contracts import Input
 from echooo.meeting_findings import clean_decisions, digest, evidence_current, source_hash
+from echooo.meeting_language import check_wording
 from echooo.service import Problem, need
 from echooo.meeting_sentences import sentences, public_sentence, expand_evidence
 from echooo.meeting_links import intervention_links, snapshot as passage_snapshot, sync_action_links
@@ -520,7 +521,15 @@ class MeetingInterventions:
                     rows, {u['id'] for u in rows})[0]['evidence'])
             proposals.append({**p, 'task_refs': list(dict.fromkeys(task_refs)),
                 'question': display_text(p['question']), 'reason': display_text(p['reason']), 'evidence': evidence})
-        return task_gaps.fill_questions(proposals, updates, items), updates
+        for update in updates:
+            issue = check_wording(update['evidence'], units, update['task'], update['assessment']['reason'])
+            if issue:
+                raise task_gaps.InconsistentAssessment(issue)
+        for proposal in proposals:
+            issue = check_wording(proposal['evidence'], units, proposal['question'], proposal['reason'])
+            if issue:
+                raise task_gaps.InconsistentAssessment(issue)
+        return task_gaps.question_candidates(proposals, updates, items), updates
 
     async def detect(self, who, mid, *, incremental=False, scheduled=False):
         async with self.detection_locks[who, mid]:
@@ -535,6 +544,12 @@ class MeetingInterventions:
                 return
             units, settling, incomplete = self.stable_context(who, mid, rows, items)
             forced = key in self.force
+            if forced:
+                by_id = {u['id']: u for u in rows}
+                for item in items:
+                    if (item['status'] in {'proposed', 'deferred'} and evidence_current(item, by_id)
+                            and check_wording(item['evidence'], units, item['question'], item['reason'])):
+                        item['reword'] = True  # Request-local; review and revision guards still apply.
             reassess_pending = key in self.pending_reassessment
             followup = self.followup_context.get(key, {})
             if followup.get('due') and followup.get('fingerprint') == fingerprint and settling:
@@ -603,7 +618,7 @@ class MeetingInterventions:
                     'followup_task_ids': followup_ids,
                     'tracked_tasks': task_gaps.public(tasks, context_rows),
                     'findings': [{k:f[k] for k in ('kind','statement','status','details')} for f in findings[-40:]],
-                    'existing': [{**{k: p[k] for k in ('id', 'question', 'reason', 'status')},
+                    'existing': [{**{k: p[k] for k in ('id', 'question', 'reason', 'status')}, 'reword': bool(p.get('reword')),
                                   **{k: p['state'].get(k) for k in ('task_ids', 'task_missing', 'task_reassess')}} for p in items[-100:]],
                 }
             repair_used = False
@@ -744,7 +759,7 @@ class MeetingInterventions:
                         'task_candidates': candidates, 'records': [public_sentence(s) for s in units],
                         'followup_task_ids': followup_ids,
                         'new_record_ids': [s['id'] for s in units if previous.get(s['id']) != s['version']],
-                        'existing': [{**{k: p[k] for k in ('id', 'question', 'reason', 'status')},
+                        'existing': [{**{k: p[k] for k in ('id', 'question', 'reason', 'status')}, 'reword': bool(p.get('reword')),
                                       **{k: p['state'].get(k) for k in ('task_ids', 'task_missing', 'task_reassess')}} for p in items],
                     }, fast=True), min(15, max(0, deadline - time.monotonic())))
                     task_reviews = task_gaps.review_result(review, candidates, items)
@@ -758,7 +773,12 @@ class MeetingInterventions:
                     self.record_check(who, mid, 'task_context_changed', started, units, model_calls=model_calls)
                     return 'scheduled'
                 for cid, check in task_reviews.items():
-                    checked_refs = proposals[int(cid)]['task_refs']
+                    proposal = proposals[int(cid)]
+                    if check['ready'] and proposal['question'] is None:
+                        wording = display_text(check['question'])
+                        if wording and not check_wording(proposal['evidence'], units, wording):
+                            proposal['question'] = wording
+                    checked_refs = proposal['task_refs']
                     for ref in checked_refs:
                         assessment = task_by_ref[ref]['assessment']
                         # A match on a grouped question must not attach a different
@@ -769,7 +789,9 @@ class MeetingInterventions:
                             assessment.get('related_proposal_ids', []) + matches))
                         assessment['material_change'] &= check['material_change']
                         if not check['ready']:
-                            assessment.update(readiness='wait', reason=check['reason'])
+                            assessment['readiness'] = 'wait'
+                            if not check_wording(proposal['evidence'], units, check['reason']):
+                                assessment['reason'] = check['reason']
             if time.monotonic() > deadline:
                 self.record_check(who, mid, 'expired', started, units, model_calls=model_calls)
                 return
@@ -803,10 +825,16 @@ class MeetingInterventions:
                     if not allowed:
                         held.append({'task_ids': [t['id'] for t in linked], 'reason': why})
                         continue
+                    if p['question'] is None:
+                        held.append({'task_ids': [t['id'] for t in linked], 'reason': 'invalid_question_wording'})
+                        continue
                     signature_data = [p['kind'], sorted((e['utterance_id'], e['source_hash']) for e in p['evidence'])]
                     if linked:
                         signature_data.append(sorted(t['id'] for t in linked))
                     signature = digest(signature_data)
+                    if not linked:
+                        replacing = next((old for old in items if old.get('reword') and old['status'] in {'proposed', 'deferred'} and
+                            old['state']['fingerprint'] == signature), None)
                     if not replacing and (signature in signatures or any(duplicate_issue(p, old) for old in known)):
                         continue
                     known.append(p)
@@ -820,6 +848,7 @@ class MeetingInterventions:
                     fields = dict(kind=p['kind'], question=p['question'].strip(), reason=p['reason'].strip(),
                                   evidence=p['evidence'], state=state)
                     if replacing:
+                        replacing.pop('reword', None)
                         before = dict(replacing)
                         status = 'deferred' if replacing['status'] == 'deferred' or replacing['state'].get('queue_status') == 'deferred' else 'proposed'
                         replacing.update(**fields, status=status, revision=replacing['revision'] + 1)

@@ -267,11 +267,14 @@ def test_connector_stt_uses_stream_rate_independently_of_browser_settings(client
     manager = app.state.meeting_bots
     manager.settings.stt_provider = 'assemblyai'
     manager.settings.assemblyai_sample_rate = 48000
+    manager.settings.assemblyai_language_codes = ('zh', 'en')
     observed = []
-    monkeypatch.setattr('echooo.meeting_bots.create_stt', lambda settings: observed.append(settings.assemblyai_sample_rate))
+    monkeypatch.setattr('echooo.meeting_transcription.create_stt', lambda settings:
+                        observed.append((settings.assemblyai_sample_rate, settings.assemblyai_language_codes)))
     sink = client.portal.call(lambda: BotRecording(manager, manager.rows()[0]))
     sink.live.factory()
-    assert observed == [16000]
+    assert observed == [(16000, ())]
+    assert manager.settings.assemblyai_language_codes == ('zh', 'en')
     assert manager.settings.assemblyai_sample_rate == 48000
     client.portal.call(sink.finish)
 

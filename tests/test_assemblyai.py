@@ -5,7 +5,10 @@ from echooo.models import STTEventType
 from echooo.providers.stt.assemblyai import AssemblyAIStreamingSTT
 
 
-def test_builds_current_v3_streaming_url() -> None:
+def test_builds_current_v3_streaming_url(monkeypatch) -> None:
+    from dotenv import dotenv_values
+    from echooo.config import ROOT
+    monkeypatch.setenv('ASSEMBLYAI_LANGUAGE_CODES', dotenv_values(ROOT / '.env.example')['ASSEMBLYAI_LANGUAGE_CODES'])
     settings = Settings(
         assemblyai_api_key="test-key",
         assemblyai_min_turn_silence=160,
@@ -20,6 +23,7 @@ def test_builds_current_v3_streaming_url() -> None:
     assert query["sample_rate"] == ["16000"]
     assert query["speech_model"] == ["universal-3-5-pro"]
     assert "language_code" not in query
+    assert "language_codes" not in query
     assert query["agent_context"] == ["Echooo 刚刚说了你好"]
     assert query['continuous_partials'] == ['true']
     assert query['include_partial_turns'] == ['true']
