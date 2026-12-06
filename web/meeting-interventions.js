@@ -64,12 +64,14 @@ const stamp=ms=>`${Math.floor(ms/60000)}:${String(Math.floor(ms/1000)%60).padSta
 export function trackedGapHTML(task,records=[]){
   const labels={owner:'Missing owner',timing:'Timing not agreed',scope:'Assignment unclear'};
   const evidence=evidenceGroups(task.evidence||[],records).map(g=>`<blockquote class="intervention-evidence"><p>${esc(g.quote)}</p><footer><span>${esc(g.speaker)} · ${stamp(g.start_ms)}</span><button class="meeting-text-button" data-task-source="${esc(task.id)}" data-task-sources="${esc(JSON.stringify(g.items.map(e=>e.utterance_id)))}">Open transcript</button></footer></blockquote>`).join('');
-  return `<article class="intervention-row" data-tracked-task="${esc(task.id)}"><p class="intervention-question">${esc(task.task)}</p><p class="tracked-gap-fields">${(task.missing||[]).map(k=>esc(labels[k]||k)).join(' · ')}</p><details data-suggestion-details="task-${esc(task.id)}"><summary>Context</summary><p class="intervention-reason">${esc(task.reason)}</p>${evidence}</details></article>`;
+  return `<details class="tracked-gap" data-tracked-task="${esc(task.id)}" data-suggestion-details="task-${esc(task.id)}">
+    <summary><span class="tracked-title">${esc(task.task)}</span><span class="tracked-gap-fields">${(task.missing||[]).map(k=>esc(labels[k]||k)).join(' · ')}</span></summary>
+    <div class="intervention-body"><p class="intervention-reason">${esc(task.reason)}</p>${evidence}</div></details>`;
 }
 
 export function trackedGapsHTML(tasks,records=[],ended=false){
   if(!tasks.length)return '';
-  return `<section class="tracked-gaps"><h3>Tracked gaps</h3><p class="muted">${ended?'Unresolved details at the end of the meeting.':'Following the discussion before suggesting questions.'}</p>${tasks.slice(0,3).map(t=>trackedGapHTML(t,records)).join('')}${tasks.length>3?`<details data-suggestion-details="tracked-overflow"><summary>More tracked gaps · ${tasks.length-3}</summary>${tasks.slice(3).map(t=>trackedGapHTML(t,records)).join('')}</details>`:''}</section>`;
+  return `<section class="tracked-gaps"><h3>Tracked gaps <span class="suggestion-count">${tasks.length}</span></h3><p class="sr-only">${ended?'Unresolved details at the end of the meeting.':'Following the discussion before suggesting questions.'}</p>${tasks.slice(0,3).map(t=>trackedGapHTML(t,records)).join('')}${tasks.length>3?`<details data-suggestion-details="tracked-overflow"><summary>More tracked gaps · ${tasks.length-3}</summary>${tasks.slice(3).map(t=>trackedGapHTML(t,records)).join('')}</details>`:''}</section>`;
 }
 
 export function interventionHTML(p, reviews=[], ended=false, {local=false, speechBlocked=false, editing=null,records=[]}={}){
@@ -79,12 +81,25 @@ export function interventionHTML(p, reviews=[], ended=false, {local=false, speec
   const responses=(p.responses||[]).map(r=>`<blockquote class="intervention-evidence"><p>${esc(r.content)}</p><footer><span>${esc(r.speaker)} · ${stamp(r.start_ms)}${r.changed?' · Transcript changed':''}</span><button class="meeting-text-button" data-proposal-source="${esc(r.utterance_id)}" data-proposal-sources="${esc(JSON.stringify([r.utterance_id]))}">${r.changed?'View current transcript':'Open transcript'}</button></footer></blockquote>`).join('');
   const actionItems=(p.action_items||[]).map(f=>`<p class="intervention-linked-action">${esc(f.statement)} <span class="muted">· ${esc(f.status==='provisional'?'Awaiting review':f.status==='approved'||f.status==='edited'?'Confirmed':f.status)}</span> <button class="meeting-text-button" data-proposal-finding="${esc(f.id)}">View action</button></p>`).join('');
   const followup=responses||actionItems?`<details data-suggestion-details="answers-${esc(p.id)}"><summary>Participant replies${p.responses?.length?` · ${p.responses.length}`:''}</summary>${responses}${actionItems}</details>`:'';
-  const question=edit?`<label for="question-${esc(p.id)}">Question</label><textarea id="question-${esc(p.id)}" data-question-draft required maxlength="1000" rows="3">${esc(editing.text)}</textarea>`:`<p class="intervention-question">${esc(p.question)}</p>`;
-  const actions=reviewable?`<button class="btn primary" data-proposal-action="approve"${speechBlocked?' disabled aria-describedby="suggestion-speech-requirement"':''}>${local?'Play locally':'Ask in meeting'}</button><button class="btn" data-proposal-action="${edit?'cancel-edit':'edit'}">${edit?'Cancel edit':'Edit'}</button>${['proposed','deferred'].includes(p.status)?'<button class="btn" data-proposal-action="reject">Dismiss</button>':''}${p.status==='proposed'?`<details class="intervention-more" data-suggestion-details="more-${esc(p.id)}"><summary class="btn">More</summary><button class="btn" data-proposal-action="defer">Save for later</button></details>`:''}`:'';
-  return `<article class="intervention-row" data-intervention="${esc(p.id)}"><div class="intervention-meta"><span class="intervention-kind">${p.kind==='contradiction'?'Conflicting information':'Missing detail'}</span>${p.status==='proposed'?'':`<span class="muted">${esc(labels[p.status]||p.status)}</span>`}</div>${question}<p class="intervention-reason">${esc(p.reason)}</p>${followup}<details data-suggestion-details="${esc(p.id)}"><summary>Supporting conversation</summary>${evidence}${reviews.length?`<details data-suggestion-details="history-${esc(p.id)}"><summary>Review history · ${reviews.length}</summary>${reviews.map(r=>`<p>${esc(r.action)} · ${esc(new Date(r.created_at*1000).toLocaleString())}</p>${r.before.question!==r.after.question?`<blockquote>${esc(r.before.question)} → ${esc(r.after.question)}</blockquote>`:''}`).join('')}</details>`:''}</details><div class="actions">${actions}${['approved','speaking'].includes(p.status)?'<button class="btn" data-proposal-action="cancel">Stop</button>':''}</div>${p.state?.delivery_error?`<p class="meeting-warning">${esc(p.state.delivery_error)}</p>`:''}</article>`;
+  const id=esc(p.id);
+  const meta=`<span class="intervention-meta"><span class="intervention-kind">${p.kind==='contradiction'?'Conflicting information':'Missing detail'}</span>${p.status==='proposed'?'':`<span>${esc(labels[p.status]||p.status)}</span>`}</span>`;
+  const history=reviews.map(r=>`<p>${esc(r.action)} · ${esc(new Date(r.created_at*1000).toLocaleString())}</p>${r.before.question!==r.after.question?`<blockquote>${esc(r.before.question)} → ${esc(r.after.question)}</blockquote>`:''}`).join('');
+  const body=`<div class="intervention-body"><p class="intervention-reason">${esc(p.reason)}</p>${followup}
+    <details data-suggestion-details="${id}"><summary>Supporting conversation</summary>${evidence}${history?`<details data-suggestion-details="history-${id}"><summary>Review history · ${reviews.length}</summary>${history}</details>`:''}</details></div>`;
+  const question=edit?`<div class="intervention-editor"><label for="question-${id}">Question</label><textarea id="question-${id}" data-question-draft required maxlength="1000" rows="3">${esc(editing.text)}</textarea>${meta}${body}</div>`
+    :`<details class="suggestion-detail" data-suggestion-details="question-${id}"><summary><span class="intervention-question">${esc(p.question)}</span>${meta}</summary>${body}</details>`;
+  const menu=`<details class="meeting-menu intervention-more" data-suggestion-details="more-${id}">
+    <summary aria-label="More question actions" title="More question actions">⋯</summary><div class="meeting-menu-items">
+    <button data-proposal-action="edit">Edit</button>${p.status==='proposed'?'<button data-proposal-action="defer">Save for later</button>':''}
+    ${['proposed','deferred'].includes(p.status)?'<button data-proposal-action="reject">Dismiss</button>':''}</div></details>`;
+  const actions=reviewable?`<button class="btn primary suggestion-play" data-proposal-action="approve"${speechBlocked?' disabled aria-describedby="suggestion-speech-requirement"':''}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 2.5 9 5.5-9 5.5z"/></svg>${local?'Play locally':'Ask in meeting'}</button>
+    ${edit?'<button class="btn" data-proposal-action="cancel-edit">Cancel edit</button>':menu}`
+    :['approved','speaking'].includes(p.status)?'<button class="btn" data-proposal-action="cancel">Stop</button>':'';
+  return `<article class="intervention-row" data-intervention="${id}">${question}${actions?`<div class="suggestion-actions">${actions}</div>`:''}
+    ${p.state?.delivery_error?`<p class="meeting-warning">${esc(p.state.delivery_error)}</p>`:''}</article>`;
 }
 
-export function mountInterventions(root,{api,base,refresh,showSource,openFinding=()=>{},getLocalRecording=()=>null,onLocalSpeech=async()=>{}}){
+export function mountInterventions(root,{api,base,refresh,showSource,openFinding=()=>{},bindMenus=()=>{},getLocalRecording=()=>null,onLocalSpeech=async()=>{}}){
   let snapshot, busy=false,disposed=false,localError='',refreshError='',editing=null,expanded=false;
   root.innerHTML='<div class="meeting-section-heading"><h2><button class="meeting-suggestions-toggle" data-toggle-suggestions aria-expanded="false" aria-controls="meeting-suggestions-content"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>Suggested questions <span data-suggestion-count>0</span><span data-tracked-gap-count hidden></span></button></h2><button class="meeting-icon-button" data-check-suggestions aria-label="Check for suggested questions" title="Check for suggested questions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.36-6.36L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.36 6.36L3 16M8 16H3v5"/></svg></button></div><p data-intervention-status role="status" aria-live="polite" hidden></p><p data-intervention-error role="alert"></p><p id="suggestion-speech-requirement" data-speech-requirement hidden></p><div id="meeting-suggestions-content" data-intervention-list hidden></div>';
   const status=root.querySelector('[data-intervention-status]'),error=root.querySelector('[data-intervention-error]'),requirement=root.querySelector('[data-speech-requirement]'),list=root.querySelector('[data-intervention-list]');
@@ -141,7 +156,7 @@ export function mountInterventions(root,{api,base,refresh,showSource,openFinding
     if(list._html!==html){
       const opened=new Set([...list.querySelectorAll('details[open]')].map(d=>d.dataset.suggestionDetails));
       const focused=list.querySelector('[data-question-draft]'),restore=focused&&focused===document.activeElement,selection=restore?[focused.selectionStart,focused.selectionEnd]:null;
-      list.innerHTML=html;list._html=html;
+      list.innerHTML=html;list._html=html;bindMenus(list);
       list.querySelectorAll('details').forEach(d=>d.open=opened.has(d.dataset.suggestionDetails));
       const replacement=list.querySelector('[data-question-draft]');
       if(restore&&replacement){replacement.focus();replacement.setSelectionRange(...selection);}
@@ -177,10 +192,12 @@ export function mountInterventions(root,{api,base,refresh,showSource,openFinding
     }
     if(button.dataset.proposalFinding){openFinding(button.dataset.proposalFinding);return;}
     const action=button.dataset.proposalAction;
+    const menu=button.closest('.intervention-more');if(menu)menu.open=false;
     if(action==='edit'||action==='cancel-edit'){
       editing=action==='edit'?{id:p.id,revision:p.revision,text:p.question}:null;
       render(snapshot);
       if(editing)list.querySelector('[data-question-draft]')?.focus();
+      else list.querySelector(`[data-intervention="${CSS.escape(p.id)}"] .intervention-more summary`)?.focus();
       return;
     }
     const review=async(question,local=false)=>{

@@ -3,7 +3,7 @@ import {BrowserAnswerSpeech} from './browser-answer-speech.js?v=streaming-3';
 import {mountFindings} from './meeting-findings.js?v=14';
 import {findPreviousFollowups} from './meeting-series.js?v=opening-room-2';
 import {mountFollowups} from './meeting-followups.js?v=recap-layout-1';
-import {mountInterventions} from './meeting-interventions.js?v=tracked-gaps-1';
+import {mountInterventions} from './meeting-interventions.js?v=compact-questions-1';
 import {editMeetingKnowledge, reviewMeetingUpdate, newProjectMeeting} from './meeting-project.js?v=opening-room-2';
 import {TranscriptUpdates} from './meeting-live.js?v=live-transcript-1';
 import {MeetingAudio} from './meeting-audio.js?v=browser-turns-1';
@@ -63,7 +63,18 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     <dialog id="meeting-activity-dialog" class="meeting-activity-dialog" aria-labelledby="meeting-activity-title"><div class="dialog-head"><div><h2 id="meeting-activity-title">Messages & activity</h2></div><button class="btn" id="close-meeting-activity" autofocus aria-label="Close messages and activity">Close</button></div><div class="meeting-activity-body"><details class="inline-help"><summary>Meeting help</summary><p id="bot-help" class="muted"></p></details><details id="meeting-audio-help" class="meeting-audio-help"><summary>Recording tips</summary><p class="muted">For online meetings or videos, open the meeting or video in a Chrome tab before starting. Your microphone records your voice.</p></details><p class="meeting-activity-privacy">Private replies stay here and out of meeting notes.</p><section id="bot-agent-history" class="meeting-agent-history"><h3>Recent exchanges</h3><ol id="bot-agent-events"></ol></section><p id="meeting-activity-empty" class="meeting-placeholder">No messages yet.</p></div></dialog>
     <dialog id="meeting-answer-dialog" class="meeting-source-dialog" aria-labelledby="meeting-answer-title"><div class="dialog-head"><h2 id="meeting-answer-title">Direct answer</h2><button class="btn" id="close-meeting-answer">Close</button></div><div id="meeting-answer-detail"></div></dialog>
     <dialog id="meeting-source-dialog" class="meeting-source-dialog" aria-labelledby="meeting-source-title"><div class="dialog-head"><h2 id="meeting-source-title">Supporting conversation</h2><button class="btn" id="close-meeting-source" aria-label="Close source">Close</button></div><p id="meeting-source-point"></p><div id="meeting-source-passages"></div></dialog>
-    <section class="meeting-player-wrap" aria-label="Recording player"><div class="meeting-player-title"><strong id="meeting-player-label"></strong><span id="meeting-playback" class="muted"></span></div><audio id="meeting-player" controls preload="none" aria-label="Selected recording audio"></audio><div class="meeting-player-tools"><button class="btn" id="play-back" aria-label="Back 10 seconds">−10s</button><button class="btn" id="play-forward" aria-label="Forward 10 seconds">+10s</button><label class="meeting-speed" for="play-speed">Speed<select id="play-speed"><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></label><label class="meeting-follow"><input type="checkbox" id="follow-playback"> Follow playback</label></div></section>`,'Meetings');
+    <section class="meeting-player-wrap" aria-label="Recording player">
+      <audio id="meeting-player" preload="metadata"></audio>
+      <div class="playback-strip">
+        <button id="play-toggle" aria-label="Play recording" aria-describedby="meeting-player-label"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="play-symbol" d="M5 3.5 16 10 5 16.5z"/><path class="pause-symbol" d="M5 4h3.5v12H5zm6.5 0H15v12h-3.5z"/></svg></button>
+        <span class="playback-clock"><strong id="play-elapsed">0:00</strong> / <span id="play-duration">0:00</span></span>
+        <input type="range" id="play-position" min="0" max="0" step="0.1" value="0" aria-label="Recording position">
+        <div class="playback-tools"><button id="play-back" aria-label="Back 10 seconds">−10s</button><button id="play-forward" aria-label="Forward 10 seconds">+10s</button>
+        <select id="play-speed" aria-label="Playback speed"><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
+        <details class="meeting-menu playback-menu"><summary aria-label="Playback options" title="Playback options">⋯</summary><div class="meeting-menu-items">
+          <strong id="meeting-player-label"></strong><label class="meeting-follow"><input type="checkbox" id="follow-playback"> Follow playback</label>
+          <label>Volume <input type="range" id="play-volume" min="0" max="1" step="0.05" value="1"></label></div></details></div>
+      </div><p id="meeting-playback" role="status" hidden></p></section>`,'Meetings');
   $('.meeting-reader-toolbar').insertAdjacentHTML('beforebegin','<section id="meeting-interventions" class="meeting-interventions" aria-label="Private suggested questions" hidden></section>');
   const connectionIssue=$('#bot-issue'),connectionToggle=$('#bot-issue-toggle'),connectionPopover=$('#bot-error');
   let connectionPinned=false;
@@ -105,7 +116,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     },
   });
   if(!browserSpeech.available){$('#recording-answer-enabled').checked=false;$('#recording-answer-enabled').disabled=true;}
-  const interventionsPanel=mountInterventions($('#meeting-interventions'),{api,base,refresh,openDialog,showSource,
+  const interventionsPanel=mountInterventions($('#meeting-interventions'),{api,base,refresh,openDialog,showSource,bindMenus,
     openFinding:fid=>{const f=meeting.findings?.find(item=>item.id===fid);if(f?.evidence?.[0])selectRecording(f.evidence[0].recording_id||'notes');setPanel('review');if(!findingsPanel.openFinding(fid))$('#meeting-findings').scrollIntoView({block:'start'});},
     getLocalRecording:()=>!disposed&&!stopping&&capture&&context?.state==='running'&&socket?.readyState===WebSocket.OPEN?captureRecording:null,
     onLocalSpeech:active=>{if(active)followupsPanel.stop();return browserSpeech.guard(active);},
@@ -143,7 +154,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     }});
   const dock=$('.meeting-player-wrap'),workspace=$('.workspace');
   // Outside the animated workspace, so fixed controls remain viewport-relative.
-  $('.main').append(dock);workspace.classList.add('meeting-workspace');
+  $('.main').append(dock);bindMenus(dock);workspace.classList.add('meeting-workspace');
   document.documentElement.classList.add('meeting-open');
   const status=message=>{if(!disposed)$('#capture-status').textContent=message;};
   const warning=message=>{if(!disposed){$('#capture-warning').textContent=message;}};
@@ -151,7 +162,20 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   const colorFor=speaker=>{const letter=/^Speaker ([A-Z])$/.exec(speaker);return letter?(letter[1].charCodeAt(0)-65)%6:[...speaker].reduce((hash,c)=>(hash*31+c.codePointAt(0))>>>0,0)%6;};
   const phraseHTML=(u,view)=>`<span role="button" tabindex="0" class="meeting-phrase" id="${view}-${u.id}" data-select="${u.id}" data-view="${view}" aria-label="${esc(`${meetingTime(u.start_ms)}: ${textOf(u)}`)}">${view==='full'?highlighted(textOf(u)):esc(textOf(u))}</span>`;
   const actionsHTML=u=>u?.assistant?`<span>Spoken reply${u.timing_estimated?' · Time estimated':''}. Original reply text; outbound speech may not be in the recording.</span><button class="meeting-text-button" data-clear>Close</button>`:u?`<span>${meetingTime(u.start_ms)}</span>${u.recording_id?`<button class="meeting-text-button" data-play="${u.id}">Play original</button>`:''}<button class="meeting-text-button" data-edit="${u.id}">Edit text / speaker</button><button class="meeting-text-button" data-clear>Close</button>`:'';
-  function groupHTML(g,view){const selected=selectedView===view?g.records.find(u=>u.id===selectedPassage):null;return `<article class="meeting-paragraph" data-group="${g.records[0].id}" data-speaker-color="${g.records[0].assistant?'assistant':colorFor(g.speaker)}"><div class="paragraph-meta"><span class="paragraph-speaker">${esc(g.speaker)}</span><span class="paragraph-time">${g.records[0].assistant?'Spoken reply · ':''}${g.records[0].timing_estimated?'~':''}${g.recordingId?meetingTime(g.records[0].start_ms):'Note'}</span></div><p class="meeting-prose">${g.records.map(u=>phraseHTML(u,view)).join(' ')}</p>${g.records[0].assistant&&g.records[0].has_sources?`<button class="meeting-text-button meeting-answer-source-link" data-open-answer="${esc(g.records[0].event_id)}" aria-haspopup="dialog">View answer & sources</button>`:''}<div class="meeting-passage-actions" ${selected?'':'hidden'}>${actionsHTML(selected)}</div></article>`;}
+  function timelineStamp(record){
+    const time=record.recording_id?meetingTime(record.start_ms):'Note';
+    if(!record.recording_id||record.assistant)return `<span class="paragraph-time">${record.timing_estimated?'~':''}${time}</span>`;
+    return `<button class="paragraph-time" data-play="${esc(record.id)}" aria-label="Play original at ${time}">${time}</button>`;
+  }
+  function groupHTML(g,view){
+    const first=g.records[0],selected=selectedView===view?g.records.find(u=>u.id===selectedPassage):null;
+    return `<article class="meeting-paragraph timeline-row" data-group="${esc(first.id)}" data-speaker-color="${first.assistant?'assistant':colorFor(g.speaker)}">
+      <div class="timeline-stamp">${timelineStamp(first)}</div>
+      <div class="timeline-content"><div class="paragraph-meta"><span class="paragraph-speaker">${esc(g.speaker)}</span>${first.assistant?'<span>Spoken reply</span>':''}</div>
+      <p class="meeting-prose">${g.records.map(u=>phraseHTML(u,view)).join(' ')}</p>
+      ${first.assistant&&first.has_sources?`<button class="meeting-text-button meeting-answer-source-link" data-open-answer="${esc(first.event_id)}" aria-haspopup="dialog">View answer & sources</button>`:''}
+      <div class="meeting-passage-actions" ${selected?'':'hidden'}>${actionsHTML(selected)}</div></div></article>`;
+  }
   function setHTML(node,html){if(node._html!==html){node.innerHTML=html;node._html=html;}}
   const hiddenEchoTargets=new Map();
   function renderTranscript(records){
@@ -170,6 +194,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
         button.dataset.openAnswer=g.records[0].event_id;button.setAttribute('aria-haspopup','dialog');button.textContent='View answer & sources';
         node.querySelector('.meeting-passage-actions').before(button);
       }else if(sourceButton&&!g.records[0].has_sources)sourceButton.remove();
+      setHTML(node.querySelector('.timeline-stamp'),timelineStamp(g.records[0]));
       const name=node.querySelector('.paragraph-speaker');if(name.textContent!==g.speaker)name.textContent=g.speaker;
       node.dataset.speakerColor=g.records[0].assistant?'assistant':colorFor(g.speaker);
       const body=node.querySelector('.meeting-prose'),ids=new Set(g.records.map(u=>u.id));
@@ -293,9 +318,10 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     setHTML($('#recording-options'),rec?`<a href="/api${base}/recordings/${rec.id}/audio" download>Download audio</a><button class="danger" data-delete-recording="${rec.id}" ${socket||meeting.recording||analysisTask?'disabled':''}>Delete recording…</button>`:'');
     const remoteLive=botActive()&&meeting.recording&&selectedRecording===meeting.recordings.at(-1)?.id;
     $('#meeting-player-label').textContent=recordingLabel(selectedRecording);$('.meeting-player-wrap').hidden=selectedRecording==='notes'||!!socket||remoteLive;
-    $('#meeting-player').hidden=!!socket&&selectedRecording===captureRecording||remoteLive;
+
     const playable=selectedRecording!=='notes'&&!(socket&&selectedRecording===captureRecording)&&!remoteLive;
-    $('#play-back').disabled=$('#play-forward').disabled=$('#play-speed').disabled=$('#follow-playback').disabled=!playable;
+    $('#play-speed').disabled=$('#follow-playback').disabled=!playable;
+
     $('#meeting-record').disabled=meeting.status==='ended'||!!meeting.recording&&!socket||starting||stopping||botActive()||botBusy;
     if($('#meeting-record').disabled)$('#meeting-recording-dialog').close();
     $('#meeting-record').setAttribute('aria-haspopup',socket?'false':'dialog');
@@ -359,7 +385,8 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
       b.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();b.click();}};
     });
     document.querySelectorAll('[data-clear]').forEach(b=>b.onclick=()=>{selectedPassage=null;draw();});
-    document.querySelectorAll('[data-play]').forEach(b=>b.onclick=()=>playPassage(b.dataset.play));
+    const liveAudio=socket&&selectedRecording===captureRecording||botActive()&&meeting.recording&&selectedRecording===meeting.recordings.at(-1)?.id;
+    document.querySelectorAll('[data-play]').forEach(b=>{b.disabled=!!liveAudio;b.onclick=()=>playPassage(b.dataset.play);});
     document.querySelectorAll('[data-recording]').forEach(b=>b.onclick=()=>selectRecording(b.dataset.recording));
     document.querySelectorAll('[data-delete-recording]').forEach(b=>b.onclick=()=>openDialog(`Delete ${recordingLabel(b.dataset.deleteRecording)}`, '<p>This removes this recording, its transcript and summaries. Other recordings remain available.</p>',async()=>{
       const rid=b.dataset.deleteRecording,next=await api(`${base}/recordings/${rid}`,'DELETE');if(disposed)return;
@@ -459,11 +486,12 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   function loadSelectedAudio(ms=0,autoplay=false){
     const player=$('#meeting-player');player.pause();player.onloadedmetadata=null;playingId=null;followedId=null;
     player.playbackRate=Number($('#play-speed').value);syncPlayback(false);
+    $('#meeting-playback').hidden=true;
     if(selectedRecording==='notes'){player.removeAttribute('src');player.load();return;}
     if(socket&&selectedRecording===captureRecording||botActive()&&meeting.recording&&selectedRecording===meeting.recordings.at(-1)?.id){player.removeAttribute('src');player.load();$('#meeting-playback').textContent='Original audio will be ready after recording stops.';return;}
     const url=`/api${base}/recordings/${selectedRecording}/audio`,seek=()=>{if(disposed)return;player.playbackRate=Number($('#play-speed').value);player.currentTime=Math.min(ms/1000,Number.isFinite(player.duration)?player.duration:ms/1000);syncPlayback();if(autoplay)player.play().catch(e=>{if(e.name!=='AbortError'&&!disposed)toast(e.message);});};
     if(player.getAttribute('src')!==url){player.onloadedmetadata=seek;player.src=url;player.load();}else if(Number.isFinite(player.duration))seek();else{player.onloadedmetadata=seek;player.load();}
-    $('#meeting-playback').textContent='Original audio';
+    syncPlayback(false);
   }
   function selectRecording(rid){stopFollowing();selectedRecording=rid;selectedPassage=null;searchQuery='';searchIndex=-1;searchIds=[];$('#transcript-search').value='';analysisMessage='';analysisError=false;showPartial('');draw();loadSelectedAudio();panelScroll.transcript=panelScroll.summary=panelScroll.review=0;$('.meeting-reader-toolbar').scrollIntoView({block:'start',behavior:'instant'});}
   function playPassage(uid){const u=meeting.utterances.find(u=>u.id===uid);if(!u?.recording_id)return;if(selectedRecording!==u.recording_id){selectedRecording=u.recording_id;draw();}loadSelectedAudio(u.start_ms,true);}
@@ -494,9 +522,24 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   function syncPlayback(allowScroll=true){
     if(disposed)return;
     const player=$('#meeting-player'),matchesSource=player.getAttribute('src')===`/api${base}/recordings/${selectedRecording}/audio`;
-    playingId=matchesSource&&(!player.paused||player.currentTime>0)&&!player.ended?playingUtterance(playbackRecords,player.currentTime*1000):null;
-    document.querySelectorAll('.meeting-phrase.playing').forEach(el=>{el.classList.remove('playing');el.removeAttribute('aria-current');});
-    if(playingId)document.querySelectorAll(`[data-select="${playingId}"]`).forEach(el=>{el.classList.add('playing');el.setAttribute('aria-current','true');});
+    const ready=matchesSource&&!player.error;
+    const duration=ready&&Number.isFinite(player.duration)?player.duration:0;
+    const position=ready?player.currentTime:0,slider=$('#play-position');
+    const elapsed=meetingTime(position*1000),total=meetingTime(duration*1000);
+    $('#play-toggle').disabled=!ready;
+    $('#play-toggle').setAttribute('aria-label',player.paused?'Play recording':'Pause recording');
+    $('#play-toggle').classList.toggle('is-playing',!player.paused);
+    $('#play-elapsed').textContent=elapsed;$('#play-duration').textContent=total;
+    slider.disabled=$('#play-back').disabled=$('#play-forward').disabled=!duration;
+    slider.max=String(duration);slider.value=String(position);
+    slider.setAttribute('aria-valuetext',`${elapsed} of ${total}`);
+    playingId=ready&&(!player.paused||position>0)&&!player.ended?playingUtterance(playbackRecords,position*1000):null;
+    const phrase=playingId&&document.getElementById(`full-${hiddenEchoTargets.get(playingId)||playingId}`);
+    const previous=$('#meeting-transcript .playing');
+    if(previous!==phrase){
+      previous?.classList.remove('playing');previous?.removeAttribute('aria-current');
+      if(phrase){phrase.classList.add('playing');phrase.setAttribute('aria-current','time');}
+    }
     if(allowScroll&&playingId&&activePanel==='transcript'&&!document.querySelector('dialog[open]')&&$('#follow-playback').checked&&followedId!==playingId){
       followedId=playingId;openPassage(playingId)?.scrollIntoView({block:'center'});
     }
@@ -560,10 +603,14 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   $('#transcript-search').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();if(searchQuery!==e.target.value.trim())applySearch();navigateMatch(e.shiftKey?-1:1);}else if(e.key==='Escape'){e.preventDefault();toggleSearch(false);}};
   $('#search-prev').onclick=()=>navigateMatch(-1);$('#search-next').onclick=()=>navigateMatch(1);
   $('#search-clear').onclick=()=>{$('#transcript-search').value='';applySearch();$('#transcript-search').focus();};
+  const audioPlayer=$('#meeting-player');
+  $('#play-toggle').onclick=()=>{if(audioPlayer.paused)audioPlayer.play().catch(e=>{if(e.name!=='AbortError'&&!disposed)toast(e.message);});else audioPlayer.pause();};
+  $('#play-position').oninput=e=>{audioPlayer.currentTime=Number(e.target.value);syncPlayback();};
+  $('#play-volume').oninput=e=>{audioPlayer.volume=Number(e.target.value);};
   $('#play-back').onclick=()=>seekBy(-10);$('#play-forward').onclick=()=>seekBy(10);
   $('#play-speed').onchange=()=>{$('#meeting-player').playbackRate=Number($('#play-speed').value);};
-  $('#meeting-player').ontimeupdate=()=>syncPlayback();$('#meeting-player').onplay=()=>syncPlayback();$('#meeting-player').onseeked=()=>syncPlayback();$('#meeting-player').onended=()=>syncPlayback(false);
-  $('#meeting-player').onerror=()=>{if($('#meeting-player').getAttribute('src'))$('#meeting-playback').textContent='Audio unavailable. Try reselecting the recording.';};
+  for(const event of ['timeupdate','play','pause','seeked','ended','emptied','durationchange'])audioPlayer.addEventListener(event,()=>syncPlayback(event!=='ended'));
+  $('#meeting-player').onerror=()=>{if(audioPlayer.getAttribute('src')){const note=$('#meeting-playback');note.textContent='Audio unavailable. Try reselecting the recording.';note.hidden=false;syncPlayback(false);}};
   $('#follow-playback').onchange=()=>{if($('#follow-playback').checked){$('#meeting-follow').checked=false;followedId=null;syncPlayback();}};
   $('#meeting-follow').onchange=()=>{if($('#meeting-follow').checked)$('#follow-playback').checked=false;liveChanged();};
   function merge(next,since=liveUpdates.version){

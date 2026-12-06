@@ -57,7 +57,8 @@ test('private suggestions escape model text and show explicit speech approval co
   assert.ok(!html.includes('<script>')&&!html.includes('<b>'));
   assert.ok(html.includes('Ask in meeting')&&html.includes('Save for later')&&html.includes('Dismiss'));
   assert.ok(!html.includes('Needs approval')&&!html.includes('Review & ask'));
-  assert.ok(html.indexOf('Missing owner')<html.indexOf('<details'));
+  assert.match(html, /<details class="suggestion-detail"[^>]*><summary>[\s\S]*?Who owns[\s\S]*?<\/summary><div class="intervention-body"><p class="intervention-reason">Missing owner/);
+  assert.match(html, /<\/details><div class="suggestion-actions">[\s\S]*?data-proposal-action="approve"/);
   assert.ok(html.includes('intervention-kind')&&html.includes('Supporting conversation'));
   assert.ok(html.includes('1:01')&&html.includes('Open transcript'));
 });
