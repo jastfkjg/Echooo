@@ -241,6 +241,40 @@ async def test_failed_automatic_calls_still_consume_budget(governed):
     assert len(m.background_calls[a.who, a.mid]) == 2
 
 
+async def test_check_failures_retry_once_and_clear_on_next_attempt(governed):
+    a, m = governed
+    key = a.who, a.mid
+    m.delay, m.quiet_seconds, m.min_interval = .001, 0, 0
+    calls = []
+    async def unavailable(*args, **kwargs):
+        calls.append(m.view(*key)['intervention_progress'])
+        raise TimeoutError()
+    m.ai.json_call = unavailable
+    m.notify(*key)
+    await wait_until(lambda: key not in m.tasks)
+    progress = m.view(*key)['intervention_progress']
+    assert len(calls) == 2 and len(m.background_calls[key]) == 2
+    assert progress['phase'] == 'unavailable' and not progress['error']
+
+    m.force.add(key)
+    m.notify(*key)
+    await wait_until(lambda: key not in m.tasks)
+    assert len(calls) == 3 and m.view(*key)['intervention_progress']['error']
+
+    working = IssueModel()
+    async def recover(*args, **kwargs):
+        calls.append(m.view(*key)['intervention_progress'])
+        return await working.json_call(*args, **kwargs)
+    m.ai.json_call = recover
+    m.force.add(key)
+    m.notify(*key)
+    await wait_until(lambda: key not in m.tasks)
+    assert all(p['phase'] == 'checking' and not p['error'] for p in calls)
+    view = m.view(*key)
+    assert view['intervention_progress']['phase'] == 'idle' and len(view['interventions']) == 1
+    assert len(m.background_calls[a.who, a.mid]) == 2
+
+
 async def test_inflight_check_coalesces_manual_requests_and_new_speech(governed, client):
     a, m = governed
     entered, release = asyncio.Event(), asyncio.Event()
@@ -642,9 +676,11 @@ async def test_changed_context_blocks_outgoing_audio(governed):
 async def test_invalid_evidence_resolution_and_purge(governed):
     a, m = governed
     m.ai.invalid = True
-    with pytest.raises(ValueError,match='evidence'):
-        await propose(governed)
-    assert m.view(a.who,a.mid)['interventions'] == []
+    await m.detect(a.who,a.mid)
+    view = m.view(a.who,a.mid)
+    assert view['interventions'] == []
+    assert view['intervention_progress']['last_check']['skipped'] == [
+        {'field': 'proposals', 'index': 0, 'reason': 'Unsupported sentence evidence'}]
     m.ai.invalid = False
     p = await propose(governed)
     await m.review(a.who,a.mid,p['id'],Review(action='defer',revision=1))

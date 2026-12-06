@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {interventionHTML,evidenceGroups,suggestionQueue,suggestionQueueHTML,speechRequirement,unaskedTaskGaps,trackedGapHTML,trackedGapsHTML} from '../web/meeting-interventions.js';
+import {mountInterventions,interventionHTML,evidenceGroups,suggestionQueue,suggestionQueueHTML,speechRequirement,unaskedTaskGaps,trackedGapHTML,trackedGapsHTML} from '../web/meeting-interventions.js';
 import {approvedRecordHTML, findingEditorHTML} from '../web/meeting-findings.js';
 const p={id:'p',kind:'missing_detail',status:'proposed',question:'Who owns <script>this</script>?',reason:'Missing owner',evidence:[{utterance_id:'u',speaker:'Alice',quote:'<b>Owner needed</b>',start_ms:61000}],state:{}};
 const task={id:'t',task:'Prepare the launch checklist',status:'open',readiness:'wait',missing:['owner','timing'],evidence_current:true,reason:'The allocation exchange is still continuing.',evidence:p.evidence};
@@ -135,4 +135,38 @@ test('approved risks and contradictions appear in the record and category editor
   assert.ok(approvedRecordHTML({contradictions:[finding],risks:[finding]}).includes('Contradictions'));
   assert.ok(approvedRecordHTML({risks:[finding]}).includes('Risks'));
   assert.ok(findingEditorHTML(finding).includes('value="contradiction"'));
+});
+
+test('a new suggestion check clears retry feedback and keeps the saved queue visible',async t=>{
+  const elements=new Map();
+  const element=()=>({setAttribute(){},querySelector:()=>null,querySelectorAll:()=>[]});
+  const root={...element(),querySelector(selector){
+    if(!elements.has(selector))elements.set(selector,element());
+    return elements.get(selector);
+  }};
+  const originalWindow=globalThis.window;
+  globalThis.window=new EventTarget();
+  const panel=mountInterventions(root,{
+    api:async()=>{throw new Error('Connection lost.');},refresh:async()=>{},base:'/meetings/test',
+  });
+  t.after(()=>{
+    panel.dispose();
+    if(originalWindow===undefined)delete globalThis.window;else globalThis.window=originalWindow;
+  });
+  const render=(phase,error='')=>panel.render({interventions:[p],intervention_progress:{phase,available:true,error}});
+  const alert=root.querySelector('[data-intervention-error]'),status=root.querySelector('[data-intervention-status]');
+  render('error','Could not refresh suggestions. Try again.');
+  assert.match(alert.textContent,/Try again/);
+  const button={dataset:{},closest:selector=>selector==='button'?button:null,hasAttribute:()=>false};
+  await root.onclick({target:button});
+  assert.equal(alert.textContent,'Connection lost.');
+  render('checking','Could not refresh suggestions. Try again.');
+  assert.equal(alert.textContent,'');
+  assert.equal(status.textContent,'Checking recent discussion…');
+  assert.equal(root.querySelector('[data-check-suggestions]').disabled,true);
+  render('unavailable');
+  assert.equal(alert.textContent,'');
+  assert.match(status.textContent,/temporarily unavailable/);
+  assert.equal(root.querySelector('[data-check-suggestions]').disabled,false);
+  assert.equal(root.querySelector('[data-suggestion-count]').textContent,'1');
 });

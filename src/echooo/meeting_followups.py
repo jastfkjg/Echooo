@@ -1,5 +1,4 @@
 """Host-reviewed follow-ups are a separate use of the existing, durable findings."""
-import asyncio
 import time
 from collections import defaultdict
 from typing import Literal
@@ -241,16 +240,12 @@ def save_sources(r, meeting, project, settings, source_ids, choice=None):
     history, ids = source_history(r, project, meeting['created_at'], source_ids, series)
     brief = None
     if choice and choice.preview_id:
-        material, items, signature = preview_content(r, history, ids)
+        _, _, signature = preview_content(r, history, ids)
         saved = r.get(db.recap_previews, choice.preview_id)
         if (not saved or saved['signature'] != signature or
                 saved['created_at'] < time.time() - briefs.PREVIEW_LIFETIME):
             raise Problem('The opening preview changed. Refresh it before saving.', 409)
-        available = {s['key'] for s in briefs.available_sections(saved['brief'], items)}
-        brief = dict(saved['brief'], voice_sections=[key for key in briefs.TITLES
-            if key in available and key in choice.voice_sections])
-    elif choice and choice.voice_sections:
-        raise Problem('Preview the opening recap before choosing what to read aloud.')
+        brief = saved['brief']
     save_version(r, db.meeting_recaps, settings, source_meeting_ids=ids, selection=None,
         brief=brief, skipped=False)
 
@@ -306,9 +301,14 @@ def opening(r, meeting, cfg, settings):
     card = dict(mode='suggested' if suggested else 'ready', items=items, token=token)
     if sections:
         claims = r.list(db.meeting_agent_events, db.meeting_agent_events.c.connection_id == 'opening:' + mid)
+        summary_sources = current if brief['summary'] else []
+        if brief.get('notice'):
+            # During a model outage the opening uses at most two saved overviews.
+            summary_sources = [m for m in summary_sources if m['overview']][:2]
         card.update(sections=sections, text=briefs.text_for(sections),
+            summary_sources=[{k: m[k] for k in ('id', 'title', 'created_at')} for m in summary_sources],
             delivery={c['source_key']: c['status'] for c in claims},
-            voice_sections=brief['voice_sections'])
+            voice_sections=[])
     if (delivery and delivery['source_key'] == prefix + token and delivery['status'] in {'queued', 'thinking', 'speaking'}
             and time.time() - delivery['created_at'] < 180):
         card['mode'] = 'queued'
@@ -336,13 +336,30 @@ class MeetingFollowups:
     def view(self, r, meeting, cfg, findings=None, sources=None):
         mid = meeting['id']
         settings = settings_for(r, mid)
+        card = opening(r, meeting, cfg, settings)
+        if card:
+            card['room_audio_ready'] = self.room_speaker(r.owner, mid) is not None
         return dict(previous_id=settings['previous_id'], recap_revision=settings['revision'],
             source_meeting_ids=settings['source_meeting_ids'],
-            voice_sections=(settings.get('brief') or {}).get('voice_sections', []),
+            voice_sections=[],
             can_edit_opening=meeting['status'] == 'active' and not cfg.get('project_locked'),
             can_continue=meeting['status'] == 'active' and settings['series_id'] == mid and not cfg.get('project_locked'),
             items=candidates(r, {mid: meeting}, cfg.get('project_id'), findings=findings, sources=sources) if meeting['status'] == 'ended' else [],
-            opening=opening(r, meeting, cfg, settings))
+            opening=card)
+
+    def room_speaker(self, who, mid):
+        row = self.bots.row(who, mid)
+        if not row or row['id'] not in self.bots.sockets:
+            return None
+        agent = self.bots.agents.get(row['id'])
+        if agent and agent.valid() and agent.prefs['voice_enabled'] and assistant_voice.providers(agent.settings):
+            return agent
+        return None
+
+    def require_local_recording(self, who, mid):
+        self.bots.require_detached(who, mid)
+        if mid not in self.bots.captures:
+            raise Problem('Start recording to play the recap on this device.', 409)
 
     async def preview(self, who, data):
         def inputs(r):
@@ -478,7 +495,7 @@ class MeetingFollowups:
         with self.store.scope(agent.who) as r:
             self.card(r, agent.mid, event['source_key'].split(':')[-1], {'queued'})
 
-    def claim_opening(self, who, mid, channel):
+    def claim_opening(self, who, mid):
         """A claim belongs to the meeting, even if a new bot connection replaces the first."""
         with self.store.scope(who) as r:
             meeting = lock_meeting(r, mid)
@@ -486,23 +503,15 @@ class MeetingFollowups:
             if not settings.get('brief'):
                 return None
             if r.list(db.meeting_agent_events, db.meeting_agent_events.c.connection_id == 'opening:' + mid,
-                    db.meeting_agent_events.c.source_key == channel):
+                    db.meeting_agent_events.c.source_key == 'chat'):
                 return None
             card = opening(r, meeting, self.knowledge.config(r, mid), settings)
             if not card or not card.get('sections'):
                 return None
-            if channel == 'voice' and (not card['voice_sections'] or card['mode'] != 'ready'):
-                return None
-            if channel == 'voice' and r.list(db.meeting_agent_events,
-                    db.meeting_agent_events.c.meeting_id == mid,
-                    db.meeting_agent_events.c.connection_id != 'browser-recap',
-                    db.meeting_agent_events.c.source_key.startswith('recap:'),
-                    db.meeting_agent_events.c.status.in_(('queued', 'thinking', 'speaking', 'spoken'))):
-                return None
             try:
                 with r.c.begin_nested():
                     event = r.add(db.meeting_agent_events, meeting_id=mid, connection_id='opening:' + mid,
-                        source_key=channel, audience='public' if channel == 'chat' else 'voice', sender=who,
+                        source_key='chat', audience='public', sender=who,
                         request='Opening recap', response='', status='sending', error='')
             except IntegrityError:
                 return None
@@ -515,7 +524,7 @@ class MeetingFollowups:
                 live['state'] not in {'joined_not_recording', 'joined_recording', 'joined_recording_paused',
                                       'joined_recording_permission_denied'} or time.time() >= live['deadline']):
             return
-        claim = self.claim_opening(who, mid, 'chat')
+        claim = self.claim_opening(who, mid)
         if not claim:
             return
         event, card = claim
@@ -531,35 +540,6 @@ class MeetingFollowups:
                 status, error = 'uncertain', 'Chat delivery could not be confirmed.'
         with self.store.scope(who) as r:
             r.change(db.meeting_agent_events, event['id'], status=status, error=error)
-
-    async def deliver_opening(self, agent):
-        if not agent.valid():
-            return
-        await self.post_opening(agent.row)
-        with self.store.scope(agent.who) as r:
-            cfg = settings_for(r, agent.mid)
-            if not (cfg.get('brief') or {}).get('voice_sections'):
-                return
-            claims = r.list(db.meeting_agent_events, db.meeting_agent_events.c.connection_id == 'opening:' + agent.mid)
-            chat = next((e for e in claims if e['source_key'] == 'chat'), None)
-            if not chat or any(e['source_key'] == 'voice' for e in claims):
-                return
-        # Admission and the audio websocket can arrive in either order. Never read a late opener.
-        while time.time() - chat['created_at'] < 45 and agent.valid() and agent.prefs['voice_enabled']:
-            if agent.cid in self.bots.sockets:
-                claim = self.claim_opening(agent.who, agent.mid, 'voice')
-                if claim:
-                    event, card = claim
-                    try:
-                        await self.act(agent.who, agent.mid, CardAction(action='speak', token=card['token'],
-                            delivery='meeting', sections=card['voice_sections']))
-                        agent.change(event, status='submitted')
-                    except Problem as exc:
-                        agent.change(event, status='skipped', error=str(exc))
-                return
-            await asyncio.sleep(.25)
-        if agent.valid() and (claim := self.claim_opening(agent.who, agent.mid, 'voice')):
-            agent.change(claim[0], status='skipped', error='Meeting audio was unavailable at the start.')
 
     async def act(self, who, mid, data):
         if data.action in {'played', 'cancel'}:
@@ -591,18 +571,17 @@ class MeetingFollowups:
         if not text:
             raise Problem('Choose at least one available section to read aloud.')
         if data.delivery == 'meeting':
-            row = self.bots.row(who, mid)
-            agent = self.bots.agents.get(row['id']) if row else None
-            if not agent or not agent.valid() or not agent.prefs['voice_enabled'] or not assistant_voice.providers(agent.settings):
+            agent = self.room_speaker(who, mid)
+            if not agent:
                 raise Problem('Connect the meeting bot and enable voice replies to read the recap aloud.', 409)
         else:
-            self.bots.require_detached(who, mid)
+            self.require_local_recording(who, mid)
             provider = assistant_voice.factory(self.store, who, self.bots.settings)
             try:
                 audio = await assistant_voice.synthesize(provider, text)
             except Exception as exc:
                 raise Problem('Could not generate the recap audio. Check Assistant voice and try again.', 503) from exc
-            self.bots.require_detached(who, mid)
+            self.require_local_recording(who, mid)
         # Claim the exact card after slow synthesis. Two tabs cannot both claim it.
         with self.store.scope(who) as r:
             meeting, cfg, settings, card = self.card(r, mid, data.token, {'ready'})

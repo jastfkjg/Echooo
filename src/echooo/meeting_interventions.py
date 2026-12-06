@@ -7,7 +7,7 @@ import re
 import secrets
 import time
 from types import SimpleNamespace
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from typing import Literal
 
 from fastapi import Request
@@ -17,6 +17,7 @@ from echooo import database as db
 from echooo.assistant_voice import providers as speech_providers
 from echooo.contracts import Input
 from echooo.meeting_findings import clean_decisions, digest, evidence_current, source_hash
+from echooo.meeting_language import check_wording
 from echooo.service import Problem, need
 from echooo.meeting_sentences import sentences, public_sentence, expand_evidence
 from echooo.meeting_links import intervention_links, snapshot as passage_snapshot, sync_action_links
@@ -147,6 +148,7 @@ class MeetingInterventions:
     def __init__(self, store, ai, feed, bots, enabled):
         self.store, self.ai, self.feed, self.bots, self.enabled = store, ai, feed, bots, enabled
         self.tasks, self.errors, self.processed = {}, {}, {}
+        self.check_failures = Counter()
         self.response_tasks, self.response_pending, self.response_checked = {}, set(), {}
         self.response_errors, self.response_last_activity = {}, {}
         self.response_delay, self.response_max_wait = 3, 15
@@ -267,6 +269,7 @@ class MeetingInterventions:
             self.last_activity[key] = now
         if key in self.tasks:
             return
+        self.errors.pop(key, None)
         self.tasks[who, mid] = asyncio.create_task(self.run(who, mid))
 
     def reconsider_pending(self, who, mid):
@@ -464,15 +467,20 @@ class MeetingInterventions:
 
     async def run(self, who, mid):
         key = who, mid
+        manual = retry = False
         try:
             while not self.closed:
                 await asyncio.sleep(self.delay)
                 _, _, _, fingerprint = self.snapshot(who, mid)
                 if self.processed.get(key) == fingerprint and key not in self.force and key not in self.pending_reassessment and key not in self.pending_drafts:
                     break
+                manual = key in self.force
                 result = await self.detect(who, mid, incremental=True, scheduled=True)
                 if result in {'settling', 'scheduled'}:
                     continue
+                if result == 'expired':
+                    raise TimeoutError('Suggestion check expired')
+                self.check_failures.pop(key, None)
                 _, _, _, current = self.snapshot(who, mid)
                 if current == fingerprint and key not in self.force and key not in self.pending_reassessment:
                     self.processed[key] = current
@@ -482,45 +490,127 @@ class MeetingInterventions:
         except Exception as exc:
             logger.exception('Intervention check failed: meeting_id=%s error_type=%s',
                              mid, type(exc).__name__)
-            self.errors[key] = 'Could not check for suggestions. Try Check again.'
+            self.check_failures[key] += 1
+            if manual:
+                self.errors[key] = 'Could not refresh suggestions. Try again.'
+                self.phases[key] = 'error'
+            else:
+                retry = self.check_failures[key] == 1
+                self.phases[key] = 'scheduled' if retry else 'unavailable'
         finally:
             self.tasks.pop(key, None)
             self.pending_since.pop(key, None)
             self.pending_drafts.pop(key, None)
-            if self.phases.get(key) not in {'waiting', 'error'}:
+            if not retry and self.phases.get(key) not in {'waiting', 'error', 'unavailable'}:
                 self.phases[key] = 'idle'
             self.emit(who, mid)
+            if retry:
+                self.notify(who, mid, activity=False)
 
-    def detection_result(self, value, units, rows, tasks, items=()):
-        if not isinstance(value, dict) or not isinstance(value.get('proposals'), list) or not isinstance(value.get('resolved_ids', []), list):
+    @staticmethod
+    def validate_proposal(p, refs, units, rows):
+        if not isinstance(p, dict) or p.get('kind') not in ('contradiction', 'missing_detail'):
+            raise ValueError('Invalid issue kind')
+        if any(not isinstance(p.get(k), str) or not 0 < len(p[k].strip()) <= 1000 for k in ('question', 'reason')):
+            raise ValueError('Invalid suggestion text')
+        task_refs = p.get('task_refs', [])
+        if not isinstance(task_refs, list) or len(task_refs) > 12 or any(not isinstance(ref, str) for ref in task_refs):
+            raise ValueError('Invalid task reference list')
+        if any(ref not in refs for ref in task_refs):
+            raise ValueError('Task reference has no valid assessment in this response')
+        if task_refs and p['kind'] != 'missing_detail':
+            raise ValueError('Unexpected task reference on suggestion')
+        raw_evidence = expand_evidence(p.get('evidence'), units)
+        evidence = []
+        for offset in range(0, len(raw_evidence), 12):
+            evidence.extend(clean_decisions({'findings': [{'kind': 'decision',
+                'statement': p['question'], 'evidence': raw_evidence[offset:offset+12]}]},
+                rows, {u['id'] for u in rows})[0]['evidence'])
+        question, reason = display_text(p['question']), display_text(p['reason'])
+        if not question or not reason:
+            raise ValueError('Empty suggestion text')
+        issue = check_wording(evidence, units, question, reason)
+        if issue:
+            raise task_gaps.InconsistentAssessment(issue)
+        return {**p, 'task_refs': list(dict.fromkeys(task_refs)), 'question': question, 'reason': reason, 'evidence': evidence}
+
+    def detection_result(self, value, units, rows, tasks, items, mid, skipped):
+        skipped.clear()
+        if not isinstance(value, dict):
             raise ValueError('Invalid intervention output')
-        updates = task_gaps.validate(value, units, rows, tasks)
+        raw_proposals = value.get('proposals')
+        raw_updates = value.get('task_updates', [])
+        if not isinstance(raw_proposals, list):
+            if not isinstance(raw_updates, list) or not raw_updates:
+                raise ValueError('Invalid intervention output')
+            skipped.append({'field': 'proposals', 'reason': 'Invalid suggestion list'})
+            raw_proposals = []
+        if not isinstance(raw_updates, list):
+            skipped.append({'field': 'task_updates', 'reason': 'Invalid task update list'})
+            raw_updates = []
+        known = {t['id'] for t in tasks}
+        counts = Counter(t['ref'] for t in raw_updates if isinstance(t, dict) and isinstance(t.get('ref'), str))
+        duplicates = {ref for ref, count in counts.items() if count > 1}
+        updates = []
+        repair_reason = None
+        for i, raw in enumerate(raw_updates):
+            if len(updates) == 12:
+                skipped.append({'field': 'task_updates', 'index': i, 'reason': 'Task update limit reached'})
+                break
+            try:
+                update = task_gaps.validate_update(raw, units, rows, known, duplicates)
+                issue = check_wording(update['evidence'], units, update['task'], update['assessment']['reason'])
+                if issue:
+                    raise task_gaps.InconsistentAssessment(issue)
+                updates.append(update)
+            except ValueError as exc:
+                skipped.append({'field': 'task_updates', 'index': i, 'reason': str(exc)})
+                if isinstance(exc, task_gaps.InconsistentAssessment):
+                    repair_reason = str(exc)
+
         refs = {t['ref'] for t in updates}
-        proposals = []
+        proposals, invalid_proposal_refs = [], set()
         non_task_count = 0
-        for p in value['proposals'][:14]:
-            if not isinstance(p, dict) or p.get('kind') not in {'contradiction', 'missing_detail'}:
-                raise ValueError('Invalid issue kind')
-            if any(not isinstance(p.get(k), str) or not 0 < len(p[k].strip()) <= 1000 for k in ('question', 'reason')):
-                raise ValueError('Invalid suggestion text')
-            task_refs = p.get('task_refs', [])
-            if (not isinstance(task_refs, list) or len(task_refs) > 12
-                    or any(not isinstance(ref, str) or ref not in refs for ref in task_refs)
-                    or task_refs and p['kind'] != 'missing_detail'):
-                raise ValueError('Invalid proposal task references')
-            if not task_refs:
+        unknown_links = not isinstance(value.get('proposals'), list)
+        for i, p in enumerate(raw_proposals):
+            if len(proposals) == 14:
+                skipped.append({'field': 'proposals', 'index': i, 'reason': 'Suggestion limit reached'})
+                break
+            try:
+                proposal = self.validate_proposal(p, refs, units, rows)
+            except ValueError as exc:
+                skipped.append({'field': 'proposals', 'index': i, 'reason': str(exc)})
+                if isinstance(exc, task_gaps.InconsistentAssessment):
+                    repair_reason = str(exc)
+                links = p.get('task_refs', []) if isinstance(p, dict) else None
+                if isinstance(links, list) and all(isinstance(ref, str) for ref in links):
+                    invalid_proposal_refs.update(links)
+                    if any(ref not in counts for ref in links):
+                        unknown_links = True
+                else:
+                    unknown_links = True
+                continue
+            if not proposal['task_refs']:
                 non_task_count += 1
                 if non_task_count > 2:
                     continue
-            raw_evidence = expand_evidence(p.get('evidence'), units)
-            evidence = []
-            for offset in range(0, len(raw_evidence), 12):
-                evidence.extend(clean_decisions({'findings': [{'kind': 'decision',
-                    'statement': p['question'], 'evidence': raw_evidence[offset:offset+12]}]},
-                    rows, {u['id'] for u in rows})[0]['evidence'])
-            proposals.append({**p, 'task_refs': list(dict.fromkeys(task_refs)),
-                'question': display_text(p['question']), 'reason': display_text(p['reason']), 'evidence': evidence})
-        return task_gaps.fill_questions(proposals, updates, items), updates
+            proposals.append(proposal)
+
+        # Keep the bounded semantic repair for an otherwise unusable result. A
+        # replacement response must never displace an independently valid sibling.
+        if repair_reason and not proposals and not refs.difference(invalid_proposal_refs):
+            raise task_gaps.InconsistentAssessment(repair_reason)
+        # Draft omitted wording only for unambiguous tasks. A rejected question
+        # must not reappear as a synthesized question for a guessed task.
+        draftable = [] if unknown_links else [t for t in updates if t['ref'] not in invalid_proposal_refs]
+        if not isinstance(value.get('resolved_ids', []), list):
+            skipped.append({'field': 'resolved_ids', 'reason': 'Invalid resolution list'})
+        if skipped:
+            # Bare resolution IDs have no independent evidence. In a partial
+            # response only a verified task update can retire an existing item.
+            value = {**value, 'resolved_ids': []}
+            logger.warning('Filtered suggestion check: meeting_id=%s skipped=%s', mid, skipped)
+        return value, task_gaps.question_candidates(proposals, draftable, items), updates
 
     async def detect(self, who, mid, *, incremental=False, scheduled=False):
         async with self.detection_locks[who, mid]:
@@ -535,6 +625,12 @@ class MeetingInterventions:
                 return
             units, settling, incomplete = self.stable_context(who, mid, rows, items)
             forced = key in self.force
+            if forced:
+                by_id = {u['id']: u for u in rows}
+                for item in items:
+                    if (item['status'] in {'proposed', 'deferred'} and evidence_current(item, by_id)
+                            and check_wording(item['evidence'], units, item['question'], item['reason'])):
+                        item['reword'] = True  # Request-local; review and revision guards still apply.
             reassess_pending = key in self.pending_reassessment
             followup = self.followup_context.get(key, {})
             if followup.get('due') and followup.get('fingerprint') == fingerprint and settling:
@@ -592,6 +688,7 @@ class MeetingInterventions:
             if background and not draft:
                 self.background_calls[key].append(self.clock())
             model_calls = 0 if draft else 1
+            self.errors.pop(key, None)
             self.phases[key] = 'checking'
             self.emit(who, mid)
             def payload(context, context_rows):
@@ -603,16 +700,16 @@ class MeetingInterventions:
                     'followup_task_ids': followup_ids,
                     'tracked_tasks': task_gaps.public(tasks, context_rows),
                     'findings': [{k:f[k] for k in ('kind','statement','status','details')} for f in findings[-40:]],
-                    'existing': [{**{k: p[k] for k in ('id', 'question', 'reason', 'status')},
+                    'existing': [{**{k: p[k] for k in ('id', 'question', 'reason', 'status')}, 'reword': bool(p.get('reword')),
                                   **{k: p['state'].get(k) for k in ('task_ids', 'task_missing', 'task_reassess')}} for p in items[-100:]],
                 }
             repair_used = False
+            skipped = []
 
             async def validated_result(value, prompt, context, context_rows, context_items):
                 nonlocal repair_used, model_calls
                 try:
-                    proposals, updates = self.detection_result(value, context, context_rows, tasks, context_items)
-                    return value, proposals, updates
+                    return self.detection_result(value, context, context_rows, tasks, context_items, mid, skipped)
                 except task_gaps.InconsistentAssessment as exc:
                     reason = str(exc)
                     logger.warning('Inconsistent task assessment: meeting_id=%s reason=%s', mid, reason)
@@ -633,8 +730,9 @@ class MeetingInterventions:
                             'separate from clarification status.',
                             {**payload(context, context_rows), 'validation_failure': reason,
                              'rejected_response': value}, fast=True), min(25, remaining))
-                        proposals, updates = self.detection_result(value, context, context_rows, tasks, context_items)
-                        return value, proposals, updates
+                        value, proposals, updates = self.detection_result(value, context, context_rows, tasks, context_items, mid, skipped)
+                        if proposals or updates or not skipped:
+                            return value, proposals, updates
                     except asyncio.CancelledError:
                         raise
                     except Exception:
@@ -644,8 +742,8 @@ class MeetingInterventions:
                 self.errors.pop(key, None)
                 self.checked_units[key] = {s['id']: s['version'] for s in context}
                 self.phases[key] = 'waiting' if incomplete else 'idle'
-                self.record_check(who, mid, 'no_issue', started, context, model_calls=model_calls,
-                                  proposed=0, validation_fallback=True, repair_attempted=repair_used)
+                self.record_check(who, mid, 'filtered', started, context, model_calls=model_calls,
+                                  proposed=0, validation_fallback=True, repair_attempted=repair_used, skipped=skipped)
                 self.emit(who, mid)
                 return None
 
@@ -691,7 +789,7 @@ class MeetingInterventions:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     self.record_check(who, mid, 'expired', started, units, model_calls=model_calls)
-                    return
+                    return 'expired'
                 try:
                     if background:
                         self.background_calls[key].append(self.clock())
@@ -708,7 +806,7 @@ class MeetingInterventions:
                             'candidates': [{'id':str(i),'question':p['question'],'evidence':p['evidence']} for i,p in enumerate(proposals)],
                             'records':[public_sentence(s) for s in latest]}, fast=True), remaining)
                         keep = checked.get('keep_ids')
-                        if not isinstance(keep,list) or any(x not in [str(i) for i in range(len(proposals))] for x in keep):
+                        if not isinstance(keep, list):
                             raise ValueError('Invalid relevance result')
                         proposals = [p for i,p in enumerate(proposals) if str(i) in keep]
                 except Exception as exc:
@@ -744,21 +842,33 @@ class MeetingInterventions:
                         'task_candidates': candidates, 'records': [public_sentence(s) for s in units],
                         'followup_task_ids': followup_ids,
                         'new_record_ids': [s['id'] for s in units if previous.get(s['id']) != s['version']],
-                        'existing': [{**{k: p[k] for k in ('id', 'question', 'reason', 'status')},
+                        'existing': [{**{k: p[k] for k in ('id', 'question', 'reason', 'status')}, 'reword': bool(p.get('reword')),
                                       **{k: p['state'].get(k) for k in ('task_ids', 'task_missing', 'task_reassess')}} for p in items],
                     }, fast=True), min(15, max(0, deadline - time.monotonic())))
-                    task_reviews = task_gaps.review_result(review, candidates, items)
+                    task_reviews, rejected_refs = task_gaps.review_result(review, candidates, items)
                 except Exception as exc:
                     self.record_check(who, mid, 'task_review_failed', started, units,
                                       model_calls=model_calls, followup_task_ids=followup_ids,
                                       error_type=type(exc).__name__)
-                    raise
+                    rejected_refs = {t['ref'] for candidate in candidates for t in candidate['tasks']}
+                    if len(candidates) == len(proposals) and rejected_refs == task_by_ref.keys():
+                        raise
                 meeting, current_rows, current_items, verified = self.snapshot(who, mid)
                 if meeting['status'] != 'active' or verified != current:
                     self.record_check(who, mid, 'task_context_changed', started, units, model_calls=model_calls)
                     return 'scheduled'
+                for candidate in candidates:
+                    if candidate['id'] not in task_reviews:
+                        skipped.append({'field': 'checks', 'index': int(candidate['id']), 'reason': 'Missing or invalid candidate review'})
                 for cid, check in task_reviews.items():
-                    checked_refs = proposals[int(cid)]['task_refs']
+                    proposal = proposals[int(cid)]
+                    if rejected_refs.intersection(proposal['task_refs']):
+                        continue
+                    if check['ready'] and proposal['question'] is None:
+                        wording = display_text(check['question'])
+                        if wording and not check_wording(proposal['evidence'], units, wording):
+                            proposal['question'] = wording
+                    checked_refs = proposal['task_refs']
                     for ref in checked_refs:
                         assessment = task_by_ref[ref]['assessment']
                         # A match on a grouped question must not attach a different
@@ -769,10 +879,16 @@ class MeetingInterventions:
                             assessment.get('related_proposal_ids', []) + matches))
                         assessment['material_change'] &= check['material_change']
                         if not check['ready']:
-                            assessment.update(readiness='wait', reason=check['reason'])
+                            assessment['readiness'] = 'wait'
+                            if not check_wording(proposal['evidence'], units, check['reason']):
+                                assessment['reason'] = check['reason']
+                if rejected_refs:
+                    updates = [t for t in updates if t['ref'] not in rejected_refs]
+                    proposals = [p for p in proposals if not rejected_refs.intersection(p['task_refs'])]
+                    value = {**value, 'resolved_ids': []}
             if time.monotonic() > deadline:
                 self.record_check(who, mid, 'expired', started, units, model_calls=model_calls)
-                return
+                return 'expired'
             if [(p['id'], p['revision']) for p in current_items] != [(p['id'], p['revision']) for p in items]:
                 self.record_check(who, mid, 'review_changed', started, units, model_calls=model_calls)
                 return
@@ -803,10 +919,16 @@ class MeetingInterventions:
                     if not allowed:
                         held.append({'task_ids': [t['id'] for t in linked], 'reason': why})
                         continue
+                    if p['question'] is None:
+                        held.append({'task_ids': [t['id'] for t in linked], 'reason': 'invalid_question_wording'})
+                        continue
                     signature_data = [p['kind'], sorted((e['utterance_id'], e['source_hash']) for e in p['evidence'])]
                     if linked:
                         signature_data.append(sorted(t['id'] for t in linked))
                     signature = digest(signature_data)
+                    if not linked:
+                        replacing = next((old for old in items if old.get('reword') and old['status'] in {'proposed', 'deferred'} and
+                            old['state']['fingerprint'] == signature), None)
                     if not replacing and (signature in signatures or any(duplicate_issue(p, old) for old in known)):
                         continue
                     known.append(p)
@@ -820,6 +942,7 @@ class MeetingInterventions:
                     fields = dict(kind=p['kind'], question=p['question'].strip(), reason=p['reason'].strip(),
                                   evidence=p['evidence'], state=state)
                     if replacing:
+                        replacing.pop('reword', None)
                         before = dict(replacing)
                         status = 'deferred' if replacing['status'] == 'deferred' or replacing['state'].get('queue_status') == 'deferred' else 'proposed'
                         replacing.update(**fields, status=status, revision=replacing['revision'] + 1)
@@ -841,9 +964,9 @@ class MeetingInterventions:
                 self.awaiting_evidence.add(key)
             else:
                 self.awaiting_evidence.discard(key)
-            self.record_check(who, mid, 'suggested' if added else 'awaiting_evidence' if key in self.awaiting_evidence else 'duplicate' if proposals else 'no_issue', started, units, proposed=added, new_units=len(new_ids), model_calls=model_calls,
+            self.record_check(who, mid, 'suggested' if added else 'awaiting_evidence' if key in self.awaiting_evidence else 'duplicate' if proposals else 'filtered' if skipped else 'no_issue', started, units, proposed=added, new_units=len(new_ids), model_calls=model_calls,
                 task_updates=[{'id': t['id'], 'status': t['assessment']['status'], 'readiness': t['assessment']['readiness']} for t in tracked.values()],
-                held_reminders=held, task_reviews=list(task_reviews.values()), resumed_draft=bool(draft),
+                skipped=skipped, held_reminders=held, task_reviews=list(task_reviews.values()), resumed_draft=bool(draft),
                 followup_task_ids=followup_ids)
             self.phases[key] = 'waiting' if incomplete else 'idle'
         self.emit(who, mid)
@@ -1182,6 +1305,7 @@ def install_intervention_routes(app, manager, owner):
         if manager.phases.get((who, mid)) == 'checking':
             return manager.view(who, mid)
         manager.schedule_responses(who, mid)
+        manager.errors.pop((who, mid), None)
         manager.processed.pop((who, mid), None)
         manager.force.add((who, mid))
         manager.notify(who, mid)

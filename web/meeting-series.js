@@ -1,4 +1,4 @@
-import {recapContent, sectionChoices} from './recap-content.js?v=opening-1';
+import {recapContent} from './recap-content.js?v=opening-room-2';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const date = new Intl.DateTimeFormat(undefined, {year:'numeric', month:'short', day:'numeric'});
 const pageSize = 6;
@@ -19,11 +19,9 @@ export const recapPickerHTML = `<section class="recap-picker" aria-labelledby="r
     <h4>Your opening card</h4><p data-total role="status"></p><div data-content></div>
     <button type="button" class="meeting-text-button" data-preview-retry hidden>Refresh preview</button>
     <p data-delivery>When Echooo joins, it posts this recap to everyone in the meeting chat.</p>
-    <div data-speech hidden><label class="recap-choice"><input type="checkbox" data-auto>Read aloud at the start</label>
-    <fieldset data-parts hidden><legend>Read aloud</legend></fieldset></div>
   </aside></div></section>`;
 
-export function mountRecapPicker(modal, {api, meetingId, previousId, savedIds = null, voiceSections = []}) {
+export function mountRecapPicker(modal, {api, meetingId, previousId, savedIds = null}) {
   const root = modal.querySelector('.recap-picker'), q = selector => root.querySelector(selector);
   const search = q('input[type=search]'), master = q('.recap-all input'), list = q('.recap-rows');
   const status = q('.recap-status'), more = q('[data-more]'), retry = q('[data-retry]'), omit = q('[data-omit]');
@@ -31,10 +29,6 @@ export function mountRecapPicker(modal, {api, meetingId, previousId, savedIds = 
   let rows = [], visible = [], selected = new Set(), limit = pageSize, generation = 0, ready = false, project = '';
 
   let preview = null, request = 0, timer;
-  let wanted = new Set(voiceSections);
-  const auto = q('[data-auto]'), parts = q('[data-parts]');
-  auto.checked = wanted.size > 0;
-
   function updateChecks() {
     q('.recap-count').textContent = ready ? `${selected.size} of ${rows.length} selected` : '';
     const checked = visible.filter(m => selected.has(m.id)).length;
@@ -48,11 +42,8 @@ export function mountRecapPicker(modal, {api, meetingId, previousId, savedIds = 
     const extra = preview?.more_items || [];
     q('[data-content]').innerHTML = recapContent(sections) + (extra.length ?
       `<details><summary>More shared follow-ups (${extra.length})</summary><ul>${extra.map(s=>`<li>${esc(s)}</li>`).join('')}</ul></details>` : '');
-    q('[data-delivery]').hidden = q('[data-speech]').hidden = !sections.length;
-    parts.hidden = !auto.checked;
-    parts.innerHTML = '<legend>Sections to read</legend>' + sectionChoices(sections, [...wanted]);
-    submit.disabled = !ready || (selected.size > 0 && !preview) ||
-      (sections.length && auto.checked && !sections.some(s => wanted.has(s.key)));
+    q('[data-delivery]').hidden = !sections.length;
+    submit.disabled = !ready || (selected.size > 0 && !preview);
   }
   function refreshPreview() {
     clearTimeout(timer);
@@ -71,7 +62,6 @@ export function mountRecapPicker(modal, {api, meetingId, previousId, savedIds = 
           project_id:previousId ? null : project || null, meeting_id:meetingId || null});
         if (version !== request || !root.isConnected || !modal.open) return;
         preview = data;
-        if (auto.checked && !data.sections.some(s => wanted.has(s.key))) auto.checked = false;
         paintPreview(data.notice || (data.sections.length ? '' : 'These meetings have no discussion or shared follow-ups to recap.'));
         q('[data-preview-retry]').hidden = !data.notice;
       } catch (error) {
@@ -81,16 +71,6 @@ export function mountRecapPicker(modal, {api, meetingId, previousId, savedIds = 
       }
     }, 220);
   }
-  auto.onchange = () => {
-    if (auto.checked && !preview.sections.some(s => wanted.has(s.key))) wanted = new Set(preview.sections.map(s => s.key));
-    paintPreview(preview.notice || '');
-  };
-  parts.onchange = ({target}) => {
-    if (target.checked) wanted.add(target.value); else wanted.delete(target.value);
-    if (!preview.sections.some(s => wanted.has(s.key))) auto.checked = false;
-    paintPreview(preview.notice || '');
-    (auto.checked ? parts.querySelector(`input[value="${target.value}"]`) : auto)?.focus();
-  };
   q('[data-preview-retry]').onclick = refreshPreview;
   function render() {
     const term = search.value.trim().toLocaleLowerCase();
@@ -164,8 +144,7 @@ export function mountRecapPicker(modal, {api, meetingId, previousId, savedIds = 
   omit.onclick = () => { ++generation; finish([], []); };
   return {load, async save(submitSelection) {
     if (!ready || (selected.size && !preview)) throw new Error('Review the opening preview before saving.');
-    const choice = {source_meeting_ids:[...selected], preview_id:preview?.preview_id || null,
-      voice_sections:auto.checked ? (preview?.sections || []).filter(s => wanted.has(s.key)).map(s => s.key) : []};
+    const choice = {source_meeting_ids:[...selected], preview_id:preview?.preview_id || null};
     const body = modal.querySelector('.dialog-body');
     body.inert = true;
     try { return await submitSelection(choice); }
@@ -184,6 +163,6 @@ export function findPreviousFollowups({api, openDialog, meeting, onSave}) {
     }));
     await onSave();
   }, 'Save recap', {className:'recap-dialog', focusSelector:'[data-close]'});
-  const picker = mountRecapPicker(modal, {api, meetingId:meeting.id, savedIds:followups.source_meeting_ids, voiceSections:followups.voice_sections});
+  const picker = mountRecapPicker(modal, {api, meetingId:meeting.id, savedIds:followups.source_meeting_ids});
   picker.load(knowledge.project_id);
 }

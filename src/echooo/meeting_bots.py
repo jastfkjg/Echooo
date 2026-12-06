@@ -13,7 +13,6 @@ import logging
 import re
 import secrets
 import time
-from dataclasses import replace
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, parse_qs
 
@@ -24,11 +23,9 @@ from sqlalchemy import select
 
 from echooo import database as db
 from echooo.contracts import Input
-from echooo.meeting_transcription import LiveTranscription
+from echooo.meeting_transcription import LiveTranscription, create_meeting_stt
 from echooo.meeting_agent import MeetingAgent
-from echooo.models import STTEventType
-from echooo.meeting_live import TranscriptWriter
-from echooo.providers.factory import create_stt
+from echooo.models import STTEvent, STTEventType
 from echooo.service import Problem, need
 
 logger = logging.getLogger(__name__)
@@ -176,14 +173,13 @@ class BotRecording:
         with manager.store.scope(self.who) as r:
             self.rec = r.add(db.recordings, meeting_id=self.mid, sample_rate=RATE, samples=0)
         manager.transcriptions.state(self.who, self.mid, self.rec['id'], phase='connecting' if manager.settings.stt_provider != 'mock' else 'unverified', message='')
-        self.writer = TranscriptWriter(manager.store, self.who, self.mid, self.rec['id'], manager.transcriptions.feed)
+        self.writer = manager.transcriptions.writer(self.who, self.mid, self.rec['id'])
         agent = manager.agents.get(row['id'])
         if agent:
             agent.recording_id = self.rec['id']
         self.live = None
         if manager.settings.stt_provider != 'mock':
-            stt_settings = replace(manager.settings, assemblyai_sample_rate=RATE)
-            self.live = LiveTranscription(lambda: create_stt(stt_settings), RATE, self.consume, self.state,
+            self.live = LiveTranscription(lambda: create_meeting_stt(manager.settings, RATE), RATE, self.consume, self.state,
                 agent_context='')
             self.live.start()
 
@@ -199,6 +195,8 @@ class BotRecording:
         rows = self.writer.consume(event, offset_ms, session, round(self.samples * 1000 / RATE))
         agent = self.manager.agents.get(self.row['id'])
         if agent and (event.type == STTEventType.PARTIAL or event.type == STTEventType.FINAL and rows):
+            if rows and self.writer.reviews:
+                event = STTEvent(event.type, ' '.join(u['content'] for u in rows), raw=event.raw)
             await agent.transcript(event, f'{self.rec["id"]}:{session}:{event.raw.get("turn_order", self.samples)}', rows)
 
     def feed(self, pcm):

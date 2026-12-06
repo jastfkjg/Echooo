@@ -50,7 +50,7 @@ def expand_evidence(evidence, units):
     if not isinstance(evidence, list) or not evidence:
         raise ValueError('Missing sentence evidence')
     for e in evidence:
-        if not isinstance(e, dict):
+        if not isinstance(e, dict) or not isinstance(e.get('utterance_id'), str):
             raise ValueError('Invalid sentence evidence')
         unit, quote = by_id.get(e.get('utterance_id')), e.get('quote')
         if not unit or not isinstance(quote, str) or not quote.strip() or quote not in unit['content']:
@@ -64,4 +64,6 @@ def expand_evidence(evidence, units):
                     item = {'utterance_id': row['id'], 'quote': part}
                     if item not in result:
                         result.append(item)
+    if not result:
+        raise ValueError('Unsupported sentence evidence')
     return result

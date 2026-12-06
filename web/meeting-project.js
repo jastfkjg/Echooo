@@ -1,4 +1,4 @@
-import {mountRecapPicker, recapPickerHTML} from './meeting-series.js?v=opening-1';
+import {mountRecapPicker, recapPickerHTML} from './meeting-series.js?v=opening-room-2';
 
 const esc = (v='') => String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const available = m => m.visibility === 'shareable' && !m.audiences.length && (!m.expires_at || m.expires_at > Date.now()/1000);

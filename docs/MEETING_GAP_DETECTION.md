@@ -147,11 +147,9 @@ Uncertain/actively answered tasks retain the bounded fallback; speech still need
 host approval and its existing current-context check.
 
 Live testing exposed another omission: the model could mark tasks ready but return
-no question text. The pipeline now renders a standard question from the validated
-semantic missing fields in that case, quoting the task name unchanged. This English
-fallback does not classify speech, invent fields, or override a wait assessment.
-It goes through the same independent review, evidence, disposition and duplicate
-guards as model-authored wording. Model wording takes precedence when present.
+no question text. The independent review now writes the missing question from the
+validated gaps and cited discussion, in the language of that discussion. The server
+checks generated questions and reasons against the cited speech before publication.
 Questions already handled by the host stay suppressed; changed remaining gaps can
 refresh a pending/saved question without losing its identity or deferral.
 
@@ -295,6 +293,13 @@ Intervention check records include `model_calls`, elapsed time, and
 `input_characters` for their recorded transcript snapshot. They distinguish
 `awaiting_evidence`, `budget_deferred`, `speech_check_reused`, and failed speech
 checks. Character counts are not token counts or a complete provider cost estimate.
+
+A check can publish valid questions alongside rejected candidates. Its `skipped`
+entries identify the response field, the item index when available, and the
+validation reason. A `filtered` outcome means validation discarded candidates.
+An automatic check that fails as a whole can retry once within the meeting's call
+budget. Consecutive failures show a temporary availability message. A failed manual
+refresh shows a retry message that clears when the next check starts.
 
 Regression coverage exercises continuous speech, batched corrections, cooldowns,
 rolling budgets including rechecks and failures, manual overrides, in-flight request

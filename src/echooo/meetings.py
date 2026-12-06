@@ -21,9 +21,8 @@ from sqlalchemy import select
 from echooo import meeting_minutes as minutes_rules
 from echooo.contracts import DomainInput, Input
 from echooo.models import STTEventType
-from echooo.meeting_live import TranscriptWriter, remember, timed_words
-from echooo.meeting_transcription import RecordingTranscriptions, LiveTranscription
-from echooo.providers.factory import create_stt
+from echooo.meeting_live import remember, timed_words
+from echooo.meeting_transcription import RecordingTranscriptions, LiveTranscription, create_meeting_stt
 from echooo.service import Problem, insert_domain, need
 from echooo.auth import AuthError
 from echooo.meeting_knowledge import MeetingKnowledge, KnowledgeInput
@@ -68,7 +67,8 @@ Return JSON: {"summary":"concise paragraph in the meeting's language",
 "resolution":"unresolved|answered|not_applicable"}]}.
 Every item must be supported by supplied utterances. Never infer acceptance from
 silence, turn suggestions into commitments, or assign an unknown speaker a name.
-Keep conditions and uncertainty. Conflicts need evidence on both sides; label
+Keep conditions and uncertainty. If identifying the owner depends on an [unclear]
+span, leave the owner unassigned. Conflicts need evidence on both sides; label
 possible conflicts, including changes that may supersede earlier statements.
 Report missing owners/deadlines as gaps only for actual action candidates.
 Categories are optional, not a required template; an empty items list is valid.
@@ -110,7 +110,7 @@ Use 1-3 compact paragraphs, at most 350 words. No audio is provided.
 def install_meetings(app, store, auth, ai, settings, owner, same_origin):
     locks = defaultdict(asyncio.Lock)
     captures = set()
-    transcriptions = RecordingTranscriptions(store, settings, locks)
+    transcriptions = RecordingTranscriptions(store, settings, locks, ai if settings.llm_provider != "mock" else None)
     app.state.meeting_transcriptions = transcriptions
     findings = MeetingFindings(store, ai, transcriptions.feed, settings.llm_provider != "mock")
     app.state.meeting_findings = findings
@@ -290,7 +290,7 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
 
     @app.post("/api/meetings", status_code=201)
     async def create(request: Request, data: NewMeetingInput):
-        if data.source_meeting_ids is None and (data.preview_id or data.voice_sections):
+        if data.source_meeting_ids is None and data.preview_id:
             raise Problem('Choose the source meetings for this opening recap.')
         with store.scope(owner(request)) as r:
             project_id = data.project_id
@@ -819,12 +819,12 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
             await ws.accept()
             with store.scope(who) as r:
                 rec = r.add(db.recordings, meeting_id=mid, sample_rate=rate, samples=0)
-            writer = TranscriptWriter(store, who, mid, rec['id'], transcriptions.feed)
+            writer = transcriptions.writer(who, mid, rec['id'])
             answers = BrowserMeetingAnswers(bots, who, mid, rec['id'], send, validate)
             phase = 'connecting' if settings.stt_provider != 'mock' else 'unverified'
             rec['transcription'] = transcriptions.state(who, mid, rec['id'], phase=phase, message='')
             if settings.stt_provider != 'mock':
-                live = LiveTranscription(lambda: create_stt(settings), rate, consume, live_state)
+                live = LiveTranscription(lambda: create_meeting_stt(settings, rate), rate, consume, live_state)
                 live.start()
             else:
                 await send({'type': 'warning', 'message': 'Demo mode saves audio but does not transcribe.'})

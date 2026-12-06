@@ -85,7 +85,7 @@ export function interventionHTML(p, reviews=[], ended=false, {local=false, speec
 }
 
 export function mountInterventions(root,{api,base,refresh,showSource,openFinding=()=>{},getLocalRecording=()=>null,onLocalSpeech=async()=>{}}){
-  let snapshot, busy=false,disposed=false,localError='',editing=null,expanded=false;
+  let snapshot, busy=false,disposed=false,localError='',refreshError='',editing=null,expanded=false;
   root.innerHTML='<div class="meeting-section-heading"><h2><button class="meeting-suggestions-toggle" data-toggle-suggestions aria-expanded="false" aria-controls="meeting-suggestions-content"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>Suggested questions <span data-suggestion-count>0</span><span data-tracked-gap-count hidden></span></button></h2><button class="meeting-icon-button" data-check-suggestions aria-label="Check for suggested questions" title="Check for suggested questions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.36-6.36L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.36 6.36L3 16M8 16H3v5"/></svg></button></div><p data-intervention-status role="status" aria-live="polite" hidden></p><p data-intervention-error role="alert"></p><p id="suggestion-speech-requirement" data-speech-requirement hidden></p><div id="meeting-suggestions-content" data-intervention-list hidden></div>';
   const status=root.querySelector('[data-intervention-status]'),error=root.querySelector('[data-intervention-error]'),requirement=root.querySelector('[data-speech-requirement]'),list=root.querySelector('[data-intervention-list]');
   const localSpeech=new LocalQuestionSpeech({api,base,
@@ -113,8 +113,16 @@ export function mountInterventions(root,{api,base,refresh,showSource,openFinding
     const progress=value.intervention_progress||{},items=value.interventions||[],ended=value.status==='ended';
     const tracked=unaskedTaskGaps(value.tracked_tasks||[],items);
     root.hidden=!progress.available&&!items.length&&!tracked.length;
-    status.textContent=localSpeech.active?.audio?'Playing locally · recording continues':localSpeech.active?'Checking local playback…':busy?'Checking…':progress.phase==='checking'?'Checking recent discussion…':progress.phase==='waiting'?'Waiting for a complete, stable sentence…':progress.phase==='scheduled'?'Waiting for the next discussion check…':items.some(active)||tracked.length?'':progress.last_check?.outcome==='no_issue'?'Checked · no new questions.':progress.last_check?.outcome==='expired'?'Check took too long. Try again.':'No questions awaiting approval.';
-    if(!busy)error.textContent=localError||progress.error||'';
+    const phaseMessage=!ended&&{
+      checking:'Checking recent discussion…', waiting:'Waiting for a complete, stable sentence…',
+      scheduled:'Waiting for the next discussion check…', unavailable:'Suggestions temporarily unavailable.',
+    }[progress.phase];
+    if(localSpeech.active)status.textContent=localSpeech.active.audio?'Playing locally · recording continues':'Checking local playback…';
+    else if(busy||phaseMessage)status.textContent=busy?'Checking…':phaseMessage;
+    else if(items.some(active)||tracked.length)status.textContent='';
+    else status.textContent=progress.last_check?.outcome==='no_issue'?'Checked · no new questions.':'No questions awaiting approval.';
+    if(ended||progress.phase==='checking')refreshError='';
+    if(!busy)error.textContent=localError||refreshError||(ended||progress.phase==='checking'?'':progress.error)||'';
     root.querySelector('[data-check-suggestions]').disabled=busy||ended||progress.phase==='checking'||!progress.available;
     if(editing&&!items.some(p=>p.id===editing.id&&p.revision===editing.revision&&['proposed','deferred','failed','cancelled'].includes(p.status))){editing=null;error.textContent='This suggestion changed. Review the latest question.';}
     const queue=suggestionQueue(items,editing?.id);
@@ -127,7 +135,7 @@ export function mountInterventions(root,{api,base,refresh,showSource,openFinding
     trackedCount.hidden=!tracked.length;
     trackedCount.textContent=tracked.length?`· Tracked gaps ${tracked.length}`:'';
     list.hidden=!expanded;
-    status.hidden=!expanded&&!busy&&!localSpeech.active&&!['checking','waiting','scheduled'].includes(progress.phase)&&progress.last_check?.outcome!=='expired';
+    status.hidden=!expanded&&!busy&&!localSpeech.active&&!phaseMessage;
     const row=p=>interventionHTML(p,(value.intervention_reviews||[]).filter(r=>r.intervention_id===p.id),ended,{local:isLocal(value),speechBlocked:!!reason,editing,records:value.utterances||[]});
     const html=suggestionQueueHTML(queue,row,trackedGapsHTML(tracked,value.utterances||[],ended));
     if(list._html!==html){
@@ -192,10 +200,11 @@ export function mountInterventions(root,{api,base,refresh,showSource,openFinding
     const question=editing&&editing.id===p?.id?editing.text.trim():p?.question;
     if(action==='approve'&&!question){error.textContent='Enter a question.';list.querySelector('[data-question-draft]')?.focus();return;}
     const local=isLocal(snapshot);
+    localError=refreshError='';
     busy=true;render(snapshot);error.textContent='';
     try{if(action)await review(action==='approve'?question:undefined,action==='approve'&&local);else await api(`${base}/interventions/check`,'POST');if(action)editing=null;await refresh();}
-    catch(e){localError=e.message;error.textContent=localError;}
-    finally{busy=false;const message=error.textContent;render(snapshot);error.textContent=message;}
+    catch(e){if(action)localError=e.message;else refreshError=e.message;}
+    finally{busy=false;render(snapshot);}
   };
   return {render,stopLocalSpeech:()=>localSpeech.stop(),dispose(){disposed=true;window.removeEventListener('pagehide',stopOnPageHide);localSpeech.stop();}};
 }

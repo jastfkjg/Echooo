@@ -5,10 +5,11 @@ import asyncio
 import math
 import re
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 
 from echooo import database as db
 from echooo.meeting_debug import record
+from echooo.meeting_language import CONTEXT_MS, SpeakerContext, anchor_spans, render
 from echooo.models import STTEventType
 
 
@@ -106,8 +107,11 @@ def remember(r, u, **state):
 
 
 class TranscriptWriter:
-    def __init__(self, store, who, mid, rid, feed):
+    def __init__(self, store, who, mid, rid, feed, reviews=None):
         self.store, self.who, self.mid, self.rid, self.feed = store, who, mid, rid, feed
+        self.reviews = reviews
+        self.context = SpeakerContext()
+        self.unclassified = defaultdict(lambda: deque(maxlen=4))
         self.last_end = 0
         self.seen = set()
 
@@ -117,8 +121,14 @@ class TranscriptWriter:
     def consume(self, event, offset, session, duration):
         raw = event.raw
         if event.type == STTEventType.PARTIAL:
-            self.feed.publish(self.who, self.mid, {'type': 'partial', 'text': event.transcript,
-                'speaker': label_name(raw.get('speaker_label'), self.rid, session), 'recording_id': self.rid})
+            speaker = label_name(raw.get('speaker_label'), self.rid, session)
+            draft = event.transcript
+            if self.reviews:
+                ranges, _, expected = self.context.inspect((session, speaker), draft, duration)
+                if expected == 'en':
+                    draft = render(draft, [dict(left=a, right=b) for a, b in ranges])
+            self.feed.publish(self.who, self.mid, {'type': 'partial', 'text': draft,
+                'speaker': speaker, 'recording_id': self.rid})
             return []
         if event.type == STTEventType.SPEAKER_REVISION:
             return self.revise(raw.get('revisions') or [], session)
@@ -133,6 +143,8 @@ class TranscriptWriter:
         if not groups:
             groups = [(raw.get('speaker_label'), [])]
         rows = []
+        pending = []
+        updated = []
         with self.store.scope(self.who) as r:
             if not r.get(db.recordings, self.rid):
                 return []
@@ -141,17 +153,65 @@ class TranscriptWriter:
                 start = min(duration, max(0, bounds[0]['start'])) if bounds else min(duration, max(self.last_end, offset))
                 end = min(duration, bounds[-1]['end']) if bounds else duration
                 content = event.transcript if len(groups) == 1 else join_words(part)
+                content = content[:6000]
+                speaker = label_name(label, self.rid, session)
+                extra = {}
+                deferred = None
+                if self.reviews:
+                    key = (session, speaker)
+                    ranges, nearby, expected = self.context.inspect(key, content, start, final=True)
+                    if expected:
+                        for source_id, previous_ranges, before, when in self.unclassified.pop(key, ()):
+                            if expected == 'en' and 0 <= start - when <= CONTEXT_MS:
+                                previous = self.review_earlier(r, source_id, previous_ranges, before, speaker, content)
+                                if previous:
+                                    row, source = previous
+                                    updated.append(row)
+                                    pending.append(source)
+                    if ranges and expected is None:
+                        deferred = (key, ranges)
+                    elif ranges:
+                        spans = anchor_spans(content, ranges, part, start, end)
+                        extra['audio_review'] = dict(original=content, spans=spans, nearby=nearby, phase='queued')
+                        content = render(content, spans)
                 u = r.add(db.utterances, meeting_id=self.mid, recording_id=self.rid,
-                    speaker=label_name(label, self.rid, session), content=content[:6000],
+                    speaker=speaker, content=content,
                     start_ms=start, end_ms=max(start, end))
-                remember(r, u, session=session, turn=turn, offset=offset, words=part)
+                source = remember(r, u, session=session, turn=turn, offset=offset, words=part, **extra)
+                if deferred:
+                    key, ranges = deferred
+                    self.unclassified[key].append((source['id'], ranges, content, start))
+                if extra:
+                    pending.append(source)
                 rows.append(u)
+            if updated:
+                invalidate(r, self.mid)
+        for source in pending:
+            self.reviews.enqueue(self.who, self.mid, self.rid, source)
         self.last_end = max(u['end_ms'] for u in rows)
         if turn is not None:
             self.seen.add((session, turn))
         self.clear()
-        self.deliver(rows)
+        self.deliver(updated + rows)
         return rows
+
+    def review_earlier(self, r, source_id, ranges, before, speaker, context):
+        source = r.get(db.utterance_sources, source_id)
+        if not source:
+            return
+        state = source['state']
+        u = r.get(db.utterances, source['utterance_id'])
+        if (not u or state.get('content_edited') or state.get('speaker_edited')
+                or u['content'] != state['content'] or u['speaker'] != state['speaker']
+                or u['content'] != before or u['speaker'] != speaker):
+            return
+        spans = anchor_spans(u['content'], ranges, state['words'], u['start_ms'], u['end_ms'])
+        review = dict(original=u['content'], spans=spans, nearby=[context], phase='queued')
+        content = render(u['content'], spans)
+        r.change(db.utterances, u['id'], content=content)
+        state = {**state, 'content': content, 'audio_review': review}
+        r.change(db.utterance_sources, source_id, state=state)
+        return {**u, 'content': content}, {**source, 'state': state}
 
     def deliver(self, rows):
         for u in rows:
@@ -176,7 +236,7 @@ class TranscriptWriter:
                     groups = segments(part, revision.get('speaker_label'))
                     if not groups:
                         groups = [(revision.get('speaker_label'), [])]
-                    if len(groups) > 1 and (state.get('content_edited') or u['content'] != state['content']):
+                    if len(groups) > 1 and (state.get('audio_review') or state.get('content_edited') or u['content'] != state['content']):
                         # Preserve human text and its anchors; mixed attribution stays uncertain.
                         groups = [(None, part)]
                     for index, (label, group) in enumerate(groups):

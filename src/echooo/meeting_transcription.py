@@ -9,19 +9,27 @@ import shutil
 import time
 import wave
 from collections import defaultdict, deque
+from dataclasses import replace
 
 import httpx
 from sqlalchemy import select
 
 from echooo import database as db
 from echooo.models import STTEventType
-from echooo.meeting_live import TranscriptFeed, join_words, timed_words, label_name, invalidate, remember, segments
+from echooo.providers.factory import create_stt
+from echooo.meeting_audio_review import AudioReviews
+from echooo.meeting_live import TranscriptFeed, TranscriptWriter, join_words, timed_words, label_name, invalidate, remember, segments
 from echooo.service import Problem
 
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 3
 RECONNECT_SECONDS = 1
 FINAL_TIMEOUT = 8
+
+
+def create_meeting_stt(settings, sample_rate):
+    """Follow the speakers in a meeting even if personal dictation uses language hints."""
+    return create_stt(replace(settings, assemblyai_sample_rate=sample_rate, assemblyai_language_codes=()))
 
 
 def missing_passages(result, existing, duration_ms, recording_id):
@@ -114,7 +122,7 @@ def reconcile_passages(r, result, existing, rid):
         groups = segments(part, None)
         # Rebuild machine-only turn boundaries from final word-level attribution.
         # Keep the original ID for the first turn; new turns receive their own anchors.
-        if (source and not state.get('content_edited') and not state.get('speaker_edited')
+        if (source and not state.get('audio_review') and not state.get('content_edited') and not state.get('speaker_edited')
                 and u['content'] == state['content'] and u['speaker'] == state['speaker'] and len(groups) > 1):
             for index, (label, group) in enumerate(groups):
                 values = dict(content=join_words(group)[:6000], speaker=names.get(label) or label_name(label, rid),
@@ -130,7 +138,7 @@ def reconcile_passages(r, result, existing, rid):
                     existing.append(extra)
                     changed.append(extra)
             continue
-        if source and not state.get('content_edited') and u['content'] == state['content']:
+        if source and not state.get('audio_review') and not state.get('content_edited') and u['content'] == state['content']:
             values['content'] = join_words(part)[:6000]
         if (source and not state.get('speaker_edited') and u['speaker'] == state['speaker']) or (not source and u['speaker'] == 'Unknown speaker'):
             counts = defaultdict(float)
@@ -156,7 +164,7 @@ class BatchTranscriber:
         return httpx.AsyncClient(base_url=self.settings.assemblyai_api_url.rstrip('/'),
             headers={'Authorization': self.settings.assemblyai_api_key}, timeout=httpx.Timeout(60, write=300))
 
-    async def submit(self, audio, *, upload_url=None, checkpoint=lambda **changes: None):
+    async def submit(self, audio, *, upload_url=None, checkpoint=lambda **changes: None, review=False):
         # Lossless compression makes long recordings practical on slower uplinks.
         # WAV remains supported on installations without ffmpeg.
         if not upload_url and len(audio) > 1024 * 1024 and shutil.which('ffmpeg'):
@@ -190,8 +198,9 @@ class BatchTranscriber:
             try:
                 response = await client.post('/v2/transcript', json={
                     'audio_url': upload_url,
-                    'speech_models': ['universal-3-pro', 'universal-2'],
-                    'speaker_labels': True, 'language_detection': True})
+                    'speech_models': ['assemblyai-stt-3-7', 'universal-2'],
+                    'disfluencies': review,
+                    'speaker_labels': not review, 'language_detection': True})
                 response.raise_for_status()
             except httpx.HTTPStatusError as exc:
                 if 400 <= exc.response.status_code < 500:
@@ -212,12 +221,16 @@ class BatchTranscriber:
 
 
 class RecordingTranscriptions:
-    def __init__(self, store, settings, locks):
+    def __init__(self, store, settings, locks, ai=None):
         self.store, self.settings, self.locks = store, settings, locks
         self.tasks = {}
         self.provider = BatchTranscriber(settings)
         self.on_complete = None
         self.feed = TranscriptFeed()
+        self.reviews = AudioReviews(store, self.provider, ai, locks, self.feed)
+
+    def writer(self, who, mid, rid):
+        return TranscriptWriter(self.store, who, mid, rid, self.feed, self.reviews if self.available else None)
 
     @property
     def available(self):
@@ -402,6 +415,7 @@ class RecordingTranscriptions:
 
     async def update_summary(self, who, mid, rid):
         try:
+            await self.reviews.drain(rid)
             if self.on_complete:
                 await self.on_complete(who, mid, rid)
             self.state(who, mid, rid, summary_phase='complete', summary_error='')
@@ -412,6 +426,8 @@ class RecordingTranscriptions:
 
     def resume(self):
         """Startup recovery: enumerate durable jobs, then operate in each owner scope."""
+        if self.available:
+            self.reviews.resume()
         with self.store.engine.connect() as connection:
             rows = list(connection.execute(select(db.recording_transcriptions)).mappings())
         for row in rows:
@@ -425,6 +441,7 @@ class RecordingTranscriptions:
                 self.schedule_summary(row['owner_id'], row['meeting_id'], row['recording_id'])
 
     async def cancel(self, rid):
+        await self.reviews.drain(rid, cancel=True)
         task = self.tasks.get(rid)
         if task:
             task.cancel()
@@ -432,7 +449,7 @@ class RecordingTranscriptions:
                 await task
 
     async def close(self):
-        for rid in list(self.tasks):
+        for rid in set(self.tasks) | set(self.reviews.tasks):
             await self.cancel(rid)
 
 

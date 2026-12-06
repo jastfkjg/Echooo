@@ -177,6 +177,14 @@ one window spanning the affected intervals. This can include substantial audio
 when streaming was unavailable for a long period; it is not a completeness guarantee.
 Repair fills uncovered words and preserves existing transcript text and edits.
 
+During English speech, short spans written in Chinese can trigger an automatic
+AssemblyAI check of the original audio. Nearby spans share a clip of up to 24
+seconds. These requests incur additional transcription usage. When configured,
+the text model compares the two readings and their context. The transcript shows
+`[unclear]` at the original playback position when the readings cannot establish
+what was said. A verified correction updates the existing utterance and triggers
+another check of its dependent suggestions. Manual edits take precedence.
+
 “Reprocess full recording” explicitly requests a new full AssemblyAI job after a
 cost confirmation. It refines machine text/speakers while preserving manual edits.
 Repair failure does not block reading, Q&A, or final-record generation. Active
@@ -187,7 +195,7 @@ reuses them; an ambiguous job-creation response is never automatically resubmitt
 Explicit full reprocessing can duplicate an unconfirmed job and warns accordingly.
 The frontend never receives the private upload URL. Logs and state identify the
 failed stage, exception type, and HTTP status without provider bodies or credentials.
-Startup resumes requested jobs and summary work only. Interrupted live recordings
+Startup resumes requested jobs, queued clip checks and summary work. Interrupted live recordings
 are marked for review, not silently submitted. Run one application worker.
 
 The additive `meeting_utterance_sources` table stores session/turn references,
@@ -206,8 +214,10 @@ and continues while notes are generated. Temporary text is not stored as evidenc
 
 The live provider example uses `balanced`, 160ms minimum silence, 1000ms maximum
 silence and `ASSEMBLYAI_INTERRUPTION_DELAY=0`, with continuous partials explicitly
-enabled even during diarization. `ASSEMBLYAI_LANGUAGE_CODES=zh,en` steers Chinese/
-English recognition; leave it empty for unrestricted supported languages.
+enabled even during diarization. Browser and bot meeting recordings follow the
+languages in the audio automatically, including on reconnect. For voice rooms,
+leave `ASSEMBLYAI_LANGUAGE_CODES` empty for automatic recognition or set it to
+deliberately steer recognition toward known languages.
 `ASSEMBLYAI_KEYTERMS` is a comma-separated vocabulary (up to 100 terms), and
 `ASSEMBLYAI_PROMPT` optionally describes the meeting domain (up to 1750 characters).
 Restart the app after changing environment settings. AssemblyAI still controls

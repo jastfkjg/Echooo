@@ -11,5 +11,5 @@ export function recapContent(sections, action = () => '') {
 
 export function sectionChoices(sections, selected) {
   return sections.map(({key, title}) =>
-    `<label class="recap-choice"><input type="checkbox" value="${esc(key)}" ${selected.includes(key) ? 'checked' : ''}>${esc(title)}</label>`).join('');
+    `<label class="recap-choice"><input type="checkbox" name="section" value="${esc(key)}" ${selected.includes(key) ? 'checked' : ''}>${esc(title)}</label>`).join('');
 }

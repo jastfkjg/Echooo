@@ -95,7 +95,7 @@ async def review_task_drafts(ai, gate, result, records, existing, new_ids=None, 
     """Apply the production semantic publication review to task-linked drafts."""
     updates = {t['ref']: t for t in result.get('task_updates', [])}
     normalized = [{**t, 'assessment': t} for t in updates.values()]
-    result = {**result, 'proposals': meeting_task_gaps.fill_questions(
+    result = {**result, 'proposals': meeting_task_gaps.question_candidates(
         result.get('proposals', []), normalized, existing)}
     candidates, held = [], set()
     for i, p in enumerate(result.get('proposals', [])):
@@ -115,8 +115,15 @@ async def review_task_drafts(ai, gate, result, records, existing, new_ids=None, 
                 'task_candidates': candidates, 'records': records, 'existing': existing,
                 'followup_task_ids': list(followup_ids),
                 'new_record_ids': new_ids if new_ids is not None else [r['id'] for r in records]}, fast=True), 60)
-        checks = meeting_task_gaps.review_result(review, candidates, existing)
+        checks, rejected_refs = meeting_task_gaps.review_result(review, candidates, existing)
+        held.update(i for i, p in enumerate(result['proposals']) if rejected_refs.intersection(p.get('task_refs', [])))
+        result['task_updates'] = [t for t in updates.values() if t['ref'] not in rejected_refs]
         for cid, check in checks.items():
+            if int(cid) in held:
+                continue
+            proposal = result['proposals'][int(cid)]
+            if check['ready'] and proposal['question'] is None:
+                proposal['question'] = check['question']
             if not check['ready']:
                 held.add(int(cid))
                 for ref in result['proposals'][int(cid)]['task_refs']:

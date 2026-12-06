@@ -26,6 +26,7 @@ If nothing substantive was discussed, return an empty summary. Return JSON {"sum
 
 class RecapChoice(Input):
     preview_id: str | None = None
+    # Older clients may send a preset. Speech is initiated exclusively from the meeting room.
     voice_sections: list[Section] = Field(default_factory=list, max_length=3)
 
 

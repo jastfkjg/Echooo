@@ -36,7 +36,8 @@ can express a request, but uncertainty alone does not establish a task. Distingu
 adopted decisions from proposals and relevant unresolved issues from conversation.
 Before selecting a kind, identify the cited words that establish its meaning;
 if context does not support that meaning, omit the candidate. Never infer a named
-owner from an unknown speaker. Owner
+owner from an unknown speaker. An [unclear] span is missing evidence. Leave the owner
+unassigned when identification depends on that span. Owner
 must be named in the cited text or a known cited speaker's explicit first-person
 commitment. Preserve ambiguous deadlines as exact deadline_text; normalize only
 explicit calendar dates to ISO, otherwise deadline=null. Questions must remain

@@ -5,7 +5,6 @@ from dataclasses import replace
 import pytest
 
 from echooo import assistant_voice, database as db
-from echooo.meeting_agent import MeetingAgent
 from echooo.models import AudioChunk
 from test_meeting_agent import Socket, app, client
 from test_meeting_followups import act, add_item, create, domain, ended, path, review, view
@@ -71,7 +70,11 @@ async def test_chat_once_and_independent_scoped_speech(client, app, monkeypatch)
     monkeypatch.setattr(assistant_voice, 'factory', lambda *_: object())
     monkeypatch.setattr(assistant_voice, 'synthesize', synthesize)
     card = view(client, offline)['opening']
+    assert card['summary_sources'] == [{k: m[k] for k in ('id', 'title', 'created_at')}]
+    assert not card['room_audio_ready']
+    assert act(client, offline, 'speak', card, sections=['questions']).status_code == 409
     assert said == [] and card['text'] == draft['text']
+    app.state.meeting_bots.captures.add(offline['id'])
     result = act(client, offline, 'speak', card, sections=['questions']).json()
     assert result['audio'] == 'test-audio'
     assert said == ['Open questions\n• Who will monitor the rollout?']
@@ -79,12 +82,26 @@ async def test_chat_once_and_independent_scoped_speech(client, app, monkeypatch)
     assert view(client, offline)['opening']['text'] == draft['text']
 
     online = create(client, 'Online', **opts, voice_sections=['actions'])
+    with app.state.store.scope(online['owner_id']) as r:
+        row, = r.list(db.meeting_recaps, db.meeting_recaps.c.meeting_id == online['id'])
+        assert 'voice_sections' not in row['brief']
+        # Older meetings may still have a speech preference saved in the brief.
+        r.change(db.meeting_recaps, row['id'], brief={**row['brief'], 'voice_sections': ['actions']})
     agent = connect_agent(client, app, online['id'])
     agent.settings = replace(agent.settings, assistant_tts_providers='cosyvoice')
     agent.manager.sockets[agent.cid] = object()
-    deliver = agent.manager.followups.deliver_opening
-    await asyncio.gather(deliver(agent), deliver(agent))
+    deliver = agent.manager.followups.post_opening
+    await asyncio.gather(deliver(agent.row), deliver(agent.row))
     assert agent.manager.client.chats == [(draft['text'], None)]
+    assert agent.queue.empty()
+    card = view(client, online)['opening']
+    assert card['room_audio_ready']
+    agent.prefs['voice_enabled'] = False
+    assert not view(client, online)['opening']['room_audio_ready']
+    assert act(client, online, 'speak', card, delivery='meeting').status_code == 409
+    agent.prefs['voice_enabled'] = True
+    assert card['voice_sections'] == []
+    assert act(client, online, 'speak', card, sections=['actions'], delivery='meeting').is_success
     event = agent.queue.get_nowait()
     assert event['request'] == 'Action items\n• Alice will review the staging report.'
     agent.manager.followups.guard_speech(agent, event)
@@ -101,7 +118,7 @@ async def test_chat_once_and_independent_scoped_speech(client, app, monkeypatch)
     agent.manager.update(agent.row, state='ended', desired_state='left')
     reconnected = connect_agent(client, app, online['id'])
     assert reconnected.cid != agent.cid
-    await deliver(reconnected)
+    await deliver(reconnected.row)
     assert len(agent.manager.client.chats) == 1 and reconnected.queue.empty()
 
 
@@ -117,8 +134,8 @@ async def test_ambiguous_send_never_reposted_and_voice_off_by_default(client, ap
         calls.append(text)
         raise TimeoutError()
     agent.manager.client.send_chat = timeout_after_post
-    await agent.manager.followups.deliver_opening(agent)
-    await agent.manager.followups.deliver_opening(MeetingAgent(agent.manager, agent.row))
+    await agent.manager.followups.post_opening(agent.row)
+    await agent.manager.followups.post_opening(agent.row)
     card = view(client, target)['opening']
     assert calls == [draft['text']] and agent.queue.empty()
     assert card['delivery'] == {'chat':'uncertain'}
@@ -147,7 +164,7 @@ def test_existing_series_preview_and_reviewed_selection(client, app):
     u = next(u for u in detail['utterances'] if 'monitor' in u['content'])
     assert client.patch(path(m)+'/utterances/'+u['id'], json={'speaker':'Alice','content':'A different discussion.'}).is_success
     card = view(client, target)['opening']
-    assert [s['key'] for s in card['sections']] == ['actions']
+    assert [s['key'] for s in card['sections']] == ['actions'] and card['summary_sources'] == []
     assert 'monitor' not in card['text']
     assert not client.post('/api/meetings', json=dict(title='Stale', source_meeting_ids=[m['id']],
         preview_id=draft['preview_id'])).is_success
