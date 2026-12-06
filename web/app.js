@@ -1,9 +1,10 @@
+import {showConnections} from './jira-connections.js';
 import {mountAssistantVoice} from './assistant-voice-settings.js?v=1';
 let disposeAssistantVoice=()=>{};
 import {showMeetingDebug} from './meeting-debug.js?v=5';
 import { Voice } from './voice.js';
-import {showMeetings, leaveMeeting} from './meetings.js?v=meeting-timeline-1';
-import {newProjectMeeting} from './meeting-project.js?v=opening-room-2';
+import {showMeetings, leaveMeeting} from './meetings.js?v=followup-source-1';
+import {newProjectMeeting} from './meeting-project.js?v=recap-availability-1';
 import { voiceControls, sessionHeader, updateVoiceUI } from './chat-ui.js';
 import {sessionStatus, filterSessions, privateContextForm, bindPrivateContext} from './session-ui.js?v=project-simple-3';
 import {enhanceSelects} from './select.js';
@@ -102,7 +103,7 @@ function shell(body,crumb='Project knowledge',chatHeader='') {
   const knowledge=['domains','domain','review'].includes(state.route[0]);
   $('#app').innerHTML=`<div class="shell ${chatHeader?'chat-shell':''}"><aside class="sidebar">${brand}
     <button class="btn primary" data-action="new-meeting">${icon('plus')}New meeting</button>
-    <nav aria-label="Workspace"><a class="navlink ${state.route[0]==='meetings'?'active':''}" href="#meetings" ${state.route[0]==='meetings'?'aria-current="page"':''}>${icon('mic')}<span>Meetings</span></a></nav>
+    <nav aria-label="Workspace"><a class="navlink ${state.route[0]==='meetings'?'active':''}" href="#meetings" ${state.route[0]==='meetings'?'aria-current="page"':''}>${icon('mic')}<span>Meetings</span></a><a class="navlink ${state.route[0]==='connections'?'active':''}" href="#connections">${icon('link')}<span>Connections</span></a></nav>
     <div class="sidebar-secondary"><details class="knowledge-nav" ${knowledge?'open':''}><summary class="navlink">${icon('folder')}<span>Project knowledge</span></summary>
       <a class="navlink ${state.route[0]==='domains'?'active':''}" href="#domains">${icon('grid')}<span>All projects</span></a>
       <nav class="domain-nav" aria-label="Projects">${state.domains.map(d=>`<a class="navlink ${state.route[1]===d.id?'active':''}" href="#domain/${d.id}/memories"><i class="domain-dot ${esc(d.color)}"></i><span class="name">${esc(d.name)}</span></a>`).join('')}</nav>
@@ -130,6 +131,8 @@ async function renderRoute() {
       await showMeetingDebug({api,shell,isCurrent:()=>run===navigation},id);
     } else if(page==='meetings') {
       await showMeetings({api,shell,openDialog,field,navigate,toast,isCurrent:()=>run===navigation},id);
+    } else if(page==='connections'){
+      await showConnections({api,shell,domains:state.domains,openDialog,isCurrent:()=>run===navigation});
     } else if(page==='domain') {
       const d=state.domains.find(d=>d.id===id); if(!d){navigate('domains');return;}
       [state.memories,state.sources]=await Promise.all([api(`/domains/${id}/memories`),api(`/domains/${id}/sources`)]);

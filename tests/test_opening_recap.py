@@ -28,6 +28,87 @@ def source(client, app):
     return m
 
 
+def test_picker_uses_saved_content_and_current_capture_for_list_preview_and_save(client, app):
+    from test_meeting_bots import invite
+    older = create(client, 'Stopped without ending')
+    audio = create(client, 'Audio without transcript')
+    empty = create(client, 'Empty')
+    ended(client, empty)
+    live = create(client, 'Recording without speech')
+    with app.state.store.scope(audio['owner_id']) as r:
+        r.add(db.recordings, meeting_id=audio['id'], samples=16000, sample_rate=16000)
+    assert client.post(path(older) + '/utterances', json={'content':'The pilot is ready.'}).is_success
+    ids = [older['id']]
+    options = dict(source_meeting_ids=ids, preview_id=preview(client, ids)['preview_id'])
+    target = create(client, 'Next meeting')
+    detail = client.get(path(target)).json()
+    revisions = dict(recap_revision=detail['followups']['recap_revision'], knowledge_revision=detail['knowledge']['revision'])
+    manager = app.state.meeting_bots
+    manager.captures.update([older['id'], live['id']])
+    try:
+        rows = client.get('/api/meeting-recap-sources').json()
+        assert [m['id'] for m in rows] == [older['id'], audio['id'], live['id']]
+        assert [(m['recording'], m['has_transcript']) for m in rows] == [(True, True), (False, False), (True, False)]
+        assert client.post('/api/meeting-recap-preview', json={'source_meeting_ids':ids}).status_code == 409
+        assert client.post('/api/meetings', json=dict(title='Stale choice', **options)).status_code == 409
+        assert client.put(path(target) + '/recap-sources', json=options | revisions).status_code == 409
+        assert all(m['title'] != 'Stale choice' for m in client.get('/api/meetings').json())
+    finally:
+        manager.captures.difference_update([older['id'], live['id']])
+    assert invite(client, path(older)).is_success
+    bot = manager.row(older['owner_id'], older['id'])
+    manager.update(bot, state='joined_recording')
+    assert client.post('/api/meeting-recap-preview', json={'source_meeting_ids':ids}).status_code == 409
+    assert client.get('/api/meeting-recap-sources').json()[0]['recording']
+    manager.update(bot, state='ended', desired_state='left')
+    rows = client.get('/api/meeting-recap-sources').json()
+    assert [m['id'] for m in rows] == [older['id'], audio['id']]
+    assert not any(m['recording'] for m in rows)
+    assert client.put(path(target) + '/recap-sources', json=options | revisions).is_success
+    assert view(client, target)['opening']['text'] == 'Meeting summary\nThe pilot is ready.'
+    assert preview(client, [audio['id']])['sections'] == []
+    create(client, 'With audio only', source_meeting_ids=[audio['id']])
+
+
+def test_confirmed_recap_survives_new_speech_but_rechecks_original_evidence(client, app):
+    m = create(client, 'Pilot review')
+    records = path(m) + '/utterances'
+    first = client.post(records, json={'content':'We approved the pilot.'}).json()
+    ids = [m['id']]
+    draft = preview(client, ids)
+    options = dict(source_meeting_ids=ids, preview_id=draft['preview_id'])
+    target = create(client, 'Planning', **options)
+    second = client.post(records, json={'content':'The pilot has now launched.'}).json()
+    assert preview(client, ids)['text'] != draft['text']
+    assert client.post('/api/meetings', json=dict(title='Old preview', **options)).status_code == 409
+    assert client.patch(records + '/' + second['id'], json={'content':'The pilot launched today.'}).is_success
+    app.state.meeting_bots.captures.add(m['id'])
+    try:
+        assert view(client, target)['opening']['text'] == draft['text']
+    finally:
+        app.state.meeting_bots.captures.discard(m['id'])
+    assert client.patch(records + '/' + first['id'], json={'content':'Approval is still pending.'}).is_success
+    assert view(client, target)['opening'] is None
+
+
+def test_existing_confirmed_summary_without_evidence_ids_still_opens(client, app):
+    from echooo.opening_recap import digest
+    m = create(client, 'Earlier meeting')
+    content = 'The launch was approved.'
+    assert client.post(path(m) + '/utterances', json={'content':content}).is_success
+    ended(client, m)
+    draft = preview(client, [m['id']])
+    target = create(client, 'Planning', source_meeting_ids=[m['id']], preview_id=draft['preview_id'])
+    with app.state.store.scope(m['owner_id']) as r:
+        row, = r.list(db.meeting_recaps, db.meeting_recaps.c.meeting_id == target['id'])
+        revision = r.get(db.meetings, m['id'])['revision']
+        brief = dict(row['brief'])
+        del brief['anchors']
+        brief['stamps'] = {m['id']: digest([m['id'], m['title'], None, revision, content])}
+        r.change(db.meeting_recaps, row['id'], brief=brief)
+    assert view(client, target)['opening']['text'] == draft['text']
+
+
 def test_summary_without_items_and_stale_or_foreign_preview(client, app, other):
     ids = []
     for title in ('Original proposal', 'Early trial', 'Testing', 'Latest review'):
@@ -145,6 +226,7 @@ def test_existing_series_preview_and_reviewed_selection(client, app):
     m = source(client, app)
     project = client.get(path(m)).json()['knowledge']['project_id']
     unrelated = create(client, 'Another series', project)
+    assert client.post(path(unrelated) + '/utterances', json={'content':'We reviewed a different rollout.'}).is_success
     ended(client, unrelated)
     draft = preview(client, [m['id']])
     target = create(client, 'Next in series', previous_id=m['id'],

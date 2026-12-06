@@ -134,14 +134,16 @@ def card_token(mid, revision, cfg, items, sections=None):
     return digest(version)
 
 
-def project_history(r, project=None, before=None, *, include_unassigned=False):
+def project_history(r, project=None, before=None, *, include_unassigned=False, ended_only=True):
     m, k, s, d = db.meetings, db.meeting_knowledge, db.meeting_recaps, db.domains
     query = (select(m.c.id, m.c.title, m.c.created_at, m.c.revision, k.c.project_id, d.c.name.label('project_name'),
             func.coalesce(s.c.series_id, m.c.id).label('series_id'))
         .select_from(m).outerjoin(k, (k.c.meeting_id == m.c.id) & (k.c.owner_id == r.owner))
         .outerjoin(d, (d.c.id == k.c.project_id) & (d.c.owner_id == r.owner))
         .outerjoin(s, (s.c.meeting_id == m.c.id) & (s.c.owner_id == r.owner))
-        .where(m.c.owner_id == r.owner, m.c.status == 'ended'))
+        .where(m.c.owner_id == r.owner))
+    if ended_only:
+        query = query.where(m.c.status == 'ended')
     if not include_unassigned:
         query = query.where(d.c.id.is_not(None))
     if project:
@@ -200,12 +202,31 @@ def list_series(r, project, before, search, offset):
     return {'series': list(series.values()), 'has_more': len(page) > limit}
 
 
-def recap_source_options(r, project, before, series_id=None):
-    history = project_history(r, project, before, include_unassigned=True)
-    if series_id:
-        history = select(history).where(history.c.series_id == series_id).subquery()
+def recap_history(r, project, before, captures, series_id=None):
+    history = project_history(r, project, before, include_unassigned=True, ended_only=False)
     h = history.c
-    query = select(h.id, h.title, h.project_name, h.created_at).order_by(h.created_at.desc(), h.id.desc())
+    u, rec, bot = db.utterances.c, db.recordings.c, db.meeting_bots.c
+    last_text = select(func.max(u.created_at)).where(u.owner_id == r.owner, u.meeting_id == h.id,
+        func.trim(u.content) != '').scalar_subquery()
+    last_audio = select(func.max(rec.created_at)).where(rec.owner_id == r.owner, rec.meeting_id == h.id,
+        rec.samples > 0).scalar_subquery()
+    recording = h.id.in_(tuple(captures)) | select(bot.id).where(bot.owner_id == r.owner,
+        bot.meeting_id == h.id, bot.state == 'joined_recording').exists()
+    query = select(history, last_text.label('last_text'), last_audio.label('last_audio'), recording.label('recording'))
+    if series_id:
+        query = query.where(h.series_id == series_id)
+    rows = query.subquery()
+    return select(rows).where(rows.c.recording | rows.c.last_text.is_not(None) | rows.c.last_audio.is_not(None)).subquery()
+
+
+def recap_source_options(r, project, before, captures, series_id=None):
+    history = recap_history(r, project, before, captures, series_id)
+    h = history.c
+    latest_text = func.coalesce(h.last_text, h.created_at)
+    latest_audio = func.coalesce(h.last_audio, h.created_at)
+    activity = case((latest_text > latest_audio, latest_text), else_=latest_audio)
+    query = select(h.id, h.title, h.project_name, h.created_at, h.recording, activity.label('last_activity_at'),
+        h.last_text.is_not(None).label('has_transcript')).order_by(activity.desc(), h.id.desc())
     rows = {m['id']: dict(m, count=0, preview=[]) for m in r.c.execute(query).mappings()}
     for rank, (_, item) in enumerate(shared_history_items(r, history)):
         row = rows.get(item['meeting_id'])
@@ -216,36 +237,35 @@ def recap_source_options(r, project, before, series_id=None):
     return list(rows.values())
 
 
-def source_history(r, project, before, source_ids, series_id=None):
+def source_history(r, project, before, source_ids, captures, series_id=None):
     ids = list(dict.fromkeys(source_ids))
-    history = project_history(r, project, before, include_unassigned=True)
+    history = recap_history(r, project, before, captures, series_id)
     if ids:
-        eligible = select(history.c.id).where(history.c.id.in_(ids))
-        if series_id:
-            eligible = eligible.where(history.c.series_id == series_id)
-        found = r.c.scalars(eligible).all()
-        if len(found) != len(ids):
-            raise Problem('The available meetings changed. Reopen the meeting list and try again.', 409)
+        rows = r.c.execute(select(history.c.id, history.c.recording).where(history.c.id.in_(ids))).all()
+        if len(rows) != len(ids):
+            raise Problem('The available meetings changed. Refresh the meeting list.', 409)
+        if any(row.recording for row in rows):
+            raise Problem('A selected meeting is recording. Select it after recording stops.', 409)
     return history, ids
 
 
-def preview_content(r, history, ids):
-    material = briefs.materials(r, history, ids)
+def preview_content(r, history, ids, *, confirm=False):
+    material = briefs.materials(r, history, ids, confirm=confirm)
     items = [i for _, i in shared_history_items(r, history, history.c.id.in_(ids))] if ids else []
     return material, items, briefs.signature(ids, material, items)
 
 
-def save_sources(r, meeting, project, settings, source_ids, choice=None):
+def save_sources(r, meeting, project, settings, source_ids, captures, choice=None):
     series = settings['series_id'] if settings.get('previous_id') else None
-    history, ids = source_history(r, project, meeting['created_at'], source_ids, series)
+    history, ids = source_history(r, project, meeting['created_at'], source_ids, captures, series)
     brief = None
     if choice and choice.preview_id:
-        _, _, signature = preview_content(r, history, ids)
+        material, _, signature = preview_content(r, history, ids, confirm=True)
         saved = r.get(db.recap_previews, choice.preview_id)
         if (not saved or saved['signature'] != signature or
                 saved['created_at'] < time.time() - briefs.PREVIEW_LIFETIME):
             raise Problem('The opening preview changed. Refresh it before saving.', 409)
-        brief = saved['brief']
+        brief = {**saved['brief'], 'anchors': {m['id']: m['anchor'] for m in material}}
     save_version(r, db.meeting_recaps, settings, source_meeting_ids=ids, selection=None,
         brief=brief, skipped=False)
 
@@ -268,7 +288,7 @@ def opening(r, meeting, cfg, settings):
         if delivery and delivery['status'] == 'spoken' and not settings.get('brief'):
             return None
     brief = settings.get('brief')
-    history = project_history(r, project, meeting['created_at'], include_unassigned=bool(brief))
+    history = project_history(r, project, meeting['created_at'], include_unassigned=sources is not None, ended_only=sources is None)
     filters = []
     if sources is not None:
         filters.append(history.c.id.in_(sources))
@@ -288,10 +308,16 @@ def opening(r, meeting, cfg, settings):
     if brief:
         approved = {i['id']: i['token'] for i in brief['items']}
         items = [i for i in items if approved.get(i['id']) == i['token']]
-        # Withdraw a summary if a contributing meeting, transcript or its project changed.
-        current = briefs.materials(r, history, list(brief['stamps'])) if brief['summary'] else []
-        if brief['stamps'] != briefs.source_stamps(current):
-            brief = {**brief, 'summary': ''}
+        current = []
+        if brief['summary']:
+            if 'anchors' in brief:
+                current = briefs.confirmed_sources(r, history, brief['anchors'])
+            else:
+                current = briefs.materials(r, history, list(brief['stamps']))
+                if brief['stamps'] != briefs.source_stamps(current):
+                    current = []
+            if not current:
+                brief = {**brief, 'summary': ''}
         sections = briefs.available_sections(brief, items)
     else:
         items = items[:3]
@@ -370,7 +396,7 @@ class MeetingFollowups:
                 before = meeting['created_at']
                 settings = settings_for(r, meeting['id'])
                 series = settings['series_id'] if settings['previous_id'] else None
-            history, ids = source_history(r, project, before, data.source_meeting_ids, series)
+            history, ids = source_history(r, project, before, data.source_meeting_ids, self.bots.captures, series)
             return preview_content(r, history, ids)
 
         with self.store.scope(who) as r:
@@ -414,7 +440,7 @@ class MeetingFollowups:
             if cfg['revision'] != data.knowledge_revision or settings['revision'] != data.recap_revision:
                 raise Problem('Meeting settings changed. Reopen the meeting list.', 409)
             if isinstance(data, RecapSources):
-                save_sources(r, meeting, cfg['project_id'], settings, data.source_meeting_ids, data)
+                save_sources(r, meeting, cfg['project_id'], settings, data.source_meeting_ids, self.bots.captures, data)
                 r.log('meeting.recap_sources_changed', meeting_id=mid, count=len(set(data.source_meeting_ids)))
                 return
             project = self.previous_project(r, data.previous_id, data.project_id, meeting['created_at'])
@@ -616,7 +642,7 @@ def install_routes(app, manager, owner):
             if previous_id:
                 project_id = manager.previous_project(r, previous_id, project_id, before)
                 series_id = settings_for(r, previous_id)['series_id']
-            return recap_source_options(r, project_id, before, series_id)
+            return recap_source_options(r, project_id, before, manager.bots.captures, series_id)
 
     @app.put('/api/meetings/{mid}/recap-sources')
     async def set_sources(request: Request, mid: str, data: RecapSources):

@@ -251,7 +251,7 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
                     db.meeting_agent_events.c.connection_id == 'browser-recording:' + rid):
                 r.remove(db.meeting_agent_events, event['id'])
             r.remove(db.recordings, rid)
-            invalidate_source(r, mid)
+            invalidate_source(r, mid, ids)
             meeting_debug.clear(who, mid)
             r.log("meeting.recording_deleted", meeting_id=mid, recording_id=rid)
         return view(who, mid)
@@ -310,7 +310,7 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
                 followups.link_series(r, recap, data.previous_id)
             if data.source_meeting_ids is not None:
                 recap = meeting_followups.settings_for(r, meeting['id'])
-                meeting_followups.save_sources(r, meeting, project_id, recap, data.source_meeting_ids, data)
+                meeting_followups.save_sources(r, meeting, project_id, recap, data.source_meeting_ids, captures, data)
             if project_id or data.goal:
                 r.add(db.meeting_knowledge, meeting_id=meeting['id'], project_id=project_id,
                     goal=data.goal.strip(), reference_ids=[], grants=[], revision=1)
@@ -499,7 +499,7 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
                         'content_edited': state.get('content_edited', False) or data.content != u['content'],
                         'speaker_edited': state.get('speaker_edited', False) or data.speaker != u['speaker']})
                 r.change(db.meetings, mid, revision=m["revision"] + 1)
-                invalidate_source(r, mid)
+                invalidate_source(r, mid, {uid})
                 # Later sections may have used this utterance as context.
                 for s in r.list(db.meeting_sections, db.meeting_sections.c.meeting_id == mid):
                     r.change(db.meeting_sections, s["id"], status="stale")

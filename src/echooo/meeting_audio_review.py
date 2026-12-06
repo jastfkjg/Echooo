@@ -237,7 +237,7 @@ class AudioReviews:
                         'content': content, 'audio_review': review})
                 if changed:
                     invalidate(r, mid)
-                    invalidate_source(r, mid)
+                    invalidate_source(r, mid, {row['id'] for row in changed})
             for row in changed:
                 self.feed.publish(who, mid, {'type': 'utterance', 'utterance': row})
             if changed:

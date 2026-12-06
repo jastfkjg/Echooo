@@ -71,6 +71,10 @@ The model proposes findings; the host approves the record and proactive speech s
 - Browser recordings last up to 30 minutes each.
 - Tab capture records only the selected tab.
 
+## Jira Cloud
+
+Connect a Jira project in **Connections**, approve action items and review Jira drafts in **Meeting → Review**, then open linked tickets in **Summary**. See [Jira setup and user workflow](docs/JIRA.md).
+
 ## Run locally
 
 Requires **Python 3.11+** and a modern browser with AudioWorklet support.

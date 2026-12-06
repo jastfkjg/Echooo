@@ -106,6 +106,9 @@ def create_app(settings: Settings | None = None, store: db.Store | None = None) 
     from echooo.meetings import install_meetings
     install_meetings(app, store, auth, service.ai, settings, owner, same_origin)
 
+    from echooo.jira_routes import install_jira
+    install_jira(app, store, settings, owner, service.ai)
+
     @app.get("/", include_in_schema=False)
     @app.get("/invite", include_in_schema=False)
     @app.get("/room/{sid}", include_in_schema=False)
@@ -458,7 +461,7 @@ def create_app(settings: Settings | None = None, store: db.Store | None = None) 
     @app.get("/api/export")
     async def export(request: Request):
         with store.scope(owner(request)) as r:
-            result = {t.name: r.list(t) for t in db.OWNED if t not in (db.audio_parts, db.recap_previews)}
+            result = {t.name: r.list(t) for t in db.OWNED if t not in (db.audio_parts, db.recap_previews, db.jira_accounts, db.jira_oauth_states)}
             result["audio_export_note"] = "Download original audio from each meeting recording. Binary audio is excluded from JSON."
             result["exported_at"] = time.time()
             return JSONResponse(result, headers={"Content-Disposition": 'attachment; filename="echooo-export.json"'})

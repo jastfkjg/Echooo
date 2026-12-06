@@ -103,7 +103,7 @@ export async function showMeetingDebug({api,shell,isCurrent},id){
   const runtime=()=>{
     const rid=$('#debug-recording').value;
     const events=data.runtime.filter(e=>!rid||e.recording_id===rid);
-    $('#debug-runtime').innerHTML=events.length?events.slice().reverse().map(e=>section(`${new Date(e.at*1000).toLocaleTimeString()} · ${e.stage}${e.data.decision?' · '+e.data.decision:''}`,e)).join(''):'<p>No live diagnostics retained.</p>';
+    $('#debug-runtime').innerHTML=events.length?events.slice().reverse().map(e=>section(`${new Date(e.at*1000).toLocaleTimeString('en-US')} · ${e.stage}${e.data.decision?' · '+e.data.decision:''}`,e)).join(''):'<p>No live diagnostics retained.</p>';
   };
   async function detail(){
     const seq=++revision,eid=$('#debug-answer').value;
@@ -122,7 +122,7 @@ export async function showMeetingDebug({api,shell,isCurrent},id){
     const selected=$('#debug-answer').value;
     const rid=$('#debug-recording').value;
     const events=data.events.filter(e=>!rid||e.connection_id===`browser-recording:${rid}`||data.runtime.some(r=>r.recording_id===rid&&(r.event_id===e.id||r.data.answer_id===e.id)));
-    $('#debug-answer').innerHTML='<option value="">Select a question</option>'+events.map(e=>`<option value="${esc(e.id)}">${esc(new Date(e.created_at*1000).toLocaleTimeString()+' · '+e.request.slice(0,140))}</option>`).join('');
+    $('#debug-answer').innerHTML='<option value="">Select a question</option>'+events.map(e=>`<option value="${esc(e.id)}">${esc(new Date(e.created_at*1000).toLocaleTimeString('en-US')+' · '+e.request.slice(0,140))}</option>`).join('');
     if(events.some(e=>e.id===selected))$('#debug-answer').value=selected;
     detail();
   }

@@ -91,6 +91,9 @@ class PromptSettings:
 class Settings:
     database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", "sqlite:///data/echooo.db"))
     public_origin: str = field(default_factory=lambda: os.getenv("PUBLIC_ORIGIN", ""))
+    jira_client_id: str = field(default_factory=lambda: os.getenv("JIRA_CLIENT_ID", "").strip())
+    jira_client_secret: str = field(default_factory=lambda: os.getenv("JIRA_CLIENT_SECRET", "").strip(), repr=False)
+    jira_token_key: str = field(default_factory=lambda: os.getenv("JIRA_TOKEN_KEY", "").strip(), repr=False)
     cookie_secure: bool = field(default_factory=lambda: os.getenv("COOKIE_SECURE", "false").lower() == "true")
     app_host: str = field(default_factory=lambda: os.getenv("APP_HOST", "127.0.0.1"))
     app_port: int = field(default_factory=lambda: _int("APP_PORT", 8000))

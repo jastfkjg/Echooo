@@ -89,7 +89,7 @@ class SelectControl {
         this.error.setAttribute('role', 'alert');
         this.wrapper.append(this.error);
       }
-      this.error.textContent = select.validationMessage;
+      this.error.textContent = select.validity.valueMissing ? 'Choose an option.' : 'Check your selection.';
       this.button.setAttribute('aria-describedby', [select.getAttribute('aria-describedby'), this.error.id].filter(Boolean).join(' '));
       this.button.focus();
     });

@@ -7,18 +7,42 @@ const meta=i=>[i.owner,i.deadline&&`Original deadline: ${i.deadline}`].filter(Bo
 const closeLabel=i=>i.kind==='unresolved_question'?'Mark resolved':'Mark done';
 const evidence=i=>`<details><summary>Source</summary>${i.evidence.map(e=>`<blockquote>${esc(e.quote)} <small>— ${esc(e.speaker)}</small></blockquote>`).join('')}</details>`;
 
-function reviewHTML(items,knowledge,processing){
-  const project=knowledge?.project_id;
-  const count=items.filter(i=>i.status==='draft').length;
-  const label=count?`${count} to review`:`${items.length} reviewed`;
-  return `<details data-list><summary>Meeting follow-ups <span class="muted">· ${label}</span></summary>
-    ${count?`<p class="muted">${processing?'Review is available when transcript processing finishes.':project?'Confirm drafts to share them in future project meetings.':knowledge?.project_locked?'Drafts stay in this meeting because it has no project.':'Choose a project to share these drafts.'}</p>`:''}
-    <ul>${items.map(i=>`<li><p>${esc(i.statement)}</p><small>${[i.status==='open'?'Shared':i.status==='closed'?'Closed':'Draft',meta(i)].filter(Boolean).join(' · ')}</small>
-      ${evidence(i)}<div class="actions">${i.status==='closed'?`<button class="meeting-text-button" data-action="reopen" data-id="${esc(i.id)}">Reopen</button>`:
-        `<button class="meeting-text-button" data-action="edit" data-id="${esc(i.id)}">Edit</button>
-        ${i.status==='open'?`<button class="meeting-text-button" data-action="close" data-id="${esc(i.id)}">${closeLabel(i)}</button>`:''}`}
-        <button class="meeting-text-button" data-action="remove" data-id="${esc(i.id)}">Remove</button></div></li>`).join('')}</ul>
-    ${count&&project&&!processing?`<button class="btn primary" data-action="share">Confirm &amp; share ${count===1?'draft':`${count} drafts`}</button>`:''}</details>`;
+function followupRow(item, allDrafts) {
+  const action = (name, label) => `<button type="button" class="meeting-text-button" data-action="${name}" data-id="${esc(item.id)}">${label}</button>`;
+  const kind = item.kind === 'unresolved_question' ? 'Question' : 'Action item';
+  const status = item.status === 'open' ? 'Shared' : item.status === 'closed' ? 'Closed' : 'Draft';
+  const quotes = (item.evidence || []).filter(e => e.quote);
+  const verbatim = quotes.length === 1 && quotes[0].quote.trim() === item.statement.trim();
+  return `<details class="followup-row" data-followup-id="${esc(item.id)}" name="meeting-followup-details">
+    <summary>
+      <span class="followup-type">${kind}${allDrafts ? '' : `<span class="followup-state">${status}</span>`}</span>
+      <strong class="followup-statement">${esc(item.statement)}</strong>
+      ${item.owner || item.deadline ? `<span class="followup-meta">${item.owner ? `<span>Owner <b>${esc(item.owner)}</b></span>` : ''}
+        ${item.deadline ? `<span>Original deadline <b>${esc(item.deadline)}</b></span>` : ''}</span>` : ''}
+    </summary>
+    <div class="followup-detail">
+      ${verbatim ? `<p class="followup-attribution">Quoted directly from <strong>${esc(quotes[0].speaker || 'the transcript')}</strong></p>` :
+        `<div class="followup-excerpts"><h3>Meeting excerpt${quotes.length > 1 ? 's' : ''}</h3>
+        ${quotes.length ? quotes.map(e => `<figure><blockquote>${esc(e.quote)}</blockquote>${e.speaker ? `<figcaption>${esc(e.speaker)}</figcaption>` : ''}</figure>`).join('') : '<p>No excerpt available.</p>'}</div>`}
+      <div class="followup-actions">${item.status === 'closed' ? action('reopen', 'Reopen') : action('edit', 'Edit follow-up')}
+        ${item.status === 'open' ? action('close', closeLabel(item)) : ''}${action('remove', 'Remove')}</div>
+    </div></details>`;
+}
+
+function reviewHTML(items, knowledge, processing) {
+  const draftCount = items.filter(i => i.status === 'draft').length;
+  const drafts = draftCount === 1 ? '1 draft' : `${draftCount} drafts`;
+  const countLabel = draftCount ? drafts : `${items.length} ${items.length === 1 ? 'item' : 'items'}`;
+  const project = knowledge?.project_id;
+  const canShare = project && !processing;
+  const guidance = processing ? 'Drafts will be ready when the transcript finishes processing.' :
+    project ? 'Share these drafts with future meetings in this project.' :
+    knowledge?.project_locked ? 'These drafts are saved in this meeting only.' : 'Choose a project to share these drafts.';
+  return `<details data-list><summary class="followup-heading"><span>Meeting follow-ups</span><span class="followup-count">${countLabel}</span></summary>
+    <div class="followup-list">${items.map(item => followupRow(item, draftCount === items.length)).join('')}</div>
+    ${draftCount ? `<footer class="followup-share"><span>${guidance}</span>
+      ${canShare ? `<button type="button" class="btn primary" data-action="share">Confirm &amp; share ${draftCount === 1 ? 'draft' : drafts}</button>` : ''}</footer>` : ''}
+  </details>`;
 }
 
 const sourceDate = new Intl.DateTimeFormat('en', {month:'short', day:'numeric', year:'numeric'});
@@ -88,7 +112,12 @@ export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,loc
     if(html!==lastHTML){
       const details = ['[data-opening]','[data-list]','[data-origins]','[data-extra]'].map(selector=>
         [selector,root.querySelector(selector)?.open]);
+      const expandedId = root.querySelector('.followup-row[open]')?.dataset.followupId;
       root.innerHTML=html;lastHTML=html;
+      if (expandedId) {
+        const row = root.querySelector('[data-followup-id="' + CSS.escape(expandedId) + '"]');
+        if (row) row.open = true;
+      }
       for (const [selector,open] of details) {
         const section = root.querySelector(selector);
         if (section && open!==undefined) section.open=open;
@@ -137,7 +166,7 @@ export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,loc
     const button=event.target.closest('[data-action]');
     if(!button||busy||disposed)return;
     const {action,id}=button.dataset,{opening,items}=meeting.followups;
-    const item=(opening?.items||items).find(i=>i.id===id);
+    const item=(button.closest('[data-list]')?items:opening?.items||items).find(i=>i.id===id);
     if(action==='edit'){
       openDialog('Edit follow-up',`<div class="form-field"><label for="followup-text">Follow-up</label>
         <textarea id="followup-text" name="statement" required maxlength="1000">${esc(item.statement)}</textarea></div>`+

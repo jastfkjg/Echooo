@@ -1,0 +1,302 @@
+import json
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+
+from echooo import database as db
+from echooo.app import create_app
+from echooo.config import Settings
+from test_meeting_followups import add_item, create, domain, ended
+from test_multi_owner import other
+
+
+class JiraService:
+    """Atlassian boundary fixture. Count remote writes independently of local receipts."""
+    def __init__(self):
+        self.project = dict(id='100', key='DEL', name='Atlas Delivery')
+        self.maya = dict(accountId='maya', displayName='Maya Rahman', active=True)
+        self.items = {}
+        self.writes = []
+        self.timeout = False
+        self.required = []
+        self.refreshes = 0
+
+    def __call__(self, req):
+        path = req.url.path
+        body = json.loads(req.content) if req.content else {}
+        def ok(data, code=200):
+            return httpx.Response(code, json=data)
+        if path == '/oauth/token':
+            self.refreshes += int(body['grant_type'] == 'refresh_token')
+            return ok(dict(access_token='private-access', refresh_token='private-refresh', expires_in=3600))
+        assert req.headers['Authorization'] == 'Bearer private-access'
+        if path.endswith('accessible-resources'):
+            return ok([dict(id='site', name='Atlas', url='https://atlas.atlassian.net',
+                            scopes=['read:jira-work', 'write:jira-work'])])
+        part = path.split('/rest/api/3/')[1]
+        if part == 'project/search':
+            return ok(dict(values=[self.project], isLast=True))
+        if part == 'project/100':
+            return ok(self.project)
+        if part == 'issue/createmeta/100/issuetypes':
+            return ok(dict(issueTypes=[dict(id='1', name='Task', subtask=False)], total=1))
+        if part == 'issue/createmeta/100/issuetypes/1':
+            fields = [dict(fieldId=k, name=k, required=False) for k in ['summary','assignee','duedate']]
+            return ok(dict(fields=fields+self.required, total=len(fields+self.required)))
+        if part == 'search/jql':
+            assert body['jql'].startswith('project = 100')
+            return ok({'issues':list(self.items.values())})
+        if part == 'user/assignable/search':
+            return ok([self.maya])
+        if part == 'issue' and req.method == 'POST':
+            self.writes.append(body)
+            key = str(len(self.writes))
+            fields = {**body['fields'], 'project':self.project, 'status':{'name':'To Do'}, 'updated':'first'}
+            if fields.get('assignee'):
+                fields['assignee'] = self.maya
+            result = dict(id=key, key='DEL-'+key, fields=fields,
+                          properties={'echooo.approval':body['properties'][0]['value']})
+            self.items[key] = result
+            if self.timeout:
+                raise httpx.ReadTimeout('lost response')
+            return ok({'id':key, 'key':result['key']},201)
+        if part.startswith('issue/'):
+            key=part.split('/')[-1].removeprefix('DEL-')
+            if key not in self.items:
+                return ok({},404)
+            item=self.items[key]
+            if req.method == 'PUT':
+                self.writes.append(body)
+                item['fields'].update(body['fields'])
+                item.setdefault('properties', {})['echooo.approval']=body['properties'][0]['value']
+                return httpx.Response(204)
+            return ok(item)
+        raise AssertionError((req.method,part))
+
+
+@pytest.fixture
+def app(tmp_path):
+    return create_app(Settings(database_url='sqlite:///'+str(tmp_path/'store.db'), stt_provider='mock',
+        llm_provider='mock',tts_provider='browser',public_origin='http://localhost:8000',
+        jira_token_key=Fernet.generate_key().decode(),jira_client_id='example',jira_client_secret='test-secret'))
+
+
+@pytest.fixture
+def client(app):
+    with TestClient(app) as c:
+        c.post('/api/auth/setup',json={'name':'owner','password':'test-password-123'}).raise_for_status()
+        yield c
+
+
+@pytest.fixture
+def jira(app):
+    service=JiraService()
+    app.state.jira.transport=httpx.MockTransport(service)
+    return service
+
+
+def start(client):
+    auth=client.post('/api/jira/connect').json()['url']
+    params=parse_qs(urlsplit(auth).query)
+    assert params['redirect_uri']==['http://localhost:8000/api/jira/callback']
+    return {'state':params['state'][0],'code':'test-code'}
+
+
+def connect(client):
+    client.post('/api/jira/complete',json=start(client)).raise_for_status()
+
+
+def setup_meeting(app, client):
+    connect(client)
+    team=domain(client,'Customer delivery')
+    client.put('/api/jira/projects/'+team,json={'site_id':'site','project_id':'100','type_id':'1'}).raise_for_status()
+    m=create(client,'Delivery weekly',team)
+    words='Maya Rahman will run acceptance tests on 2026-12-11.'
+    add_item(client,app,m,words,kind='action_item',owner='Maya Rahman',deadline='2026-12-11',deadline_text='2026-12-11')
+    base='/api/meetings/'+m['id']
+    fid=client.get(base).json()['findings'][0]['id']
+    assert client.post(base+'/jira/'+fid+'/prepare',json={}).status_code==409
+    client.post(base+'/findings/'+fid+'/review',json={'action':'approve','revision':1}).raise_for_status()
+    return m,base+'/jira/'+fid
+
+
+def test_session_bound_oauth_rotation_and_disconnect(app,client,jira,other):
+    grant=start(client)
+    stranger=other
+    assert stranger.post('/api/jira/complete',json=grant).status_code==409
+    client.post('/api/jira/complete',json=grant).raise_for_status()
+    assert client.post('/api/jira/complete',json=grant).status_code==409
+    assert not stranger.get('/api/jira').json()['sites']
+    owner=client.get('/api/auth').json()['user']['id']
+    with app.state.store.scope(owner) as r:
+        account,=r.list(db.jira_accounts)
+        assert 'private-' not in account['credentials']
+        r.change(db.jira_accounts,account['id'],expires=0)
+    assert client.get('/api/jira/sites/site/projects').json()==[jira.project]
+    assert jira.refreshes==1
+    assert 'jira_accounts' not in client.get('/api/export').text
+    client.delete('/api/jira').raise_for_status()
+    assert client.get('/api/jira/sites/site/projects').status_code==404
+
+
+def test_binding_uses_english_options_without_repeating_provider_calls(app, client, jira):
+    connect(client)
+    team = domain(client, 'Testing')
+    reads = []
+
+    def provider(req):
+        reads.append(req.url.path)
+        assert req.headers['Accept-Language'] == 'en-US'
+        assert req.headers['X-Force-Accept-Language'] == 'true'
+        if len(reads) == 1:
+            raise httpx.ConnectTimeout('intermittent network failure')
+        if req.url.path.endswith('/issuetypes'):
+            return httpx.Response(200, json={'total': 4, 'issueTypes': [
+                {'id': '1', 'name': '任务'}, {'id': '2', 'name': '长篇故事', 'untranslatedName': 'Epic'},
+                {'id': '3', 'name': 'Feature'}, {'id': '4', 'name': '自定义类型'}]})
+        return jira(req)
+
+    app.state.jira.transport = httpx.MockTransport(provider)
+    base = '/api/jira/sites/site/projects'
+    assert client.get(base).json() == [jira.project]
+    assert [row['name'] for row in client.get(base+'/100/types').json()] == ['Task', 'Epic', 'Feature', 'Issue type 4']
+    assert len(reads) == 3
+    payload = {'site_id':'site', 'project_id':'100', 'type_id':'3'}
+    path = '/api/jira/projects/'+team
+    binding = client.put(path, json=payload).json()
+    assert binding['issue_type'] == {'id':'3', 'name':'Feature'}
+    assert client.put(path, json=payload).json()['id'] == binding['id']
+    assert client.put(path, json={**payload, 'type_id':'99'}).status_code == 404
+    assert len(reads) == 3 and not jira.writes
+
+    owner = client.get('/api/auth').json()['user']['id']
+    with app.state.store.scope(owner) as r:
+        r.change(db.jira_projects, binding['id'], issue_type={'id':'3','name':'功能'})
+    assert client.get('/api/jira').json()['bindings'][0]['issue_type']['name'] == 'Feature'
+    assert client.put(path, json=payload).json()['id'] == binding['id']
+
+    client.delete('/api/jira').raise_for_status()
+    assert client.get(base).status_code == 404
+    app.state.jira.transport = httpx.MockTransport(jira)
+    connect(client)
+    assert [row['name'] for row in client.get(base+'/100/types').json()] == ['Task']
+
+
+def test_approved_create_readback_next_series_and_dedup(app,client,jira):
+    m,path=setup_meeting(app,client)
+    draft=client.post(path+'/prepare',json={}).json()
+    assert draft['draft']['assignee']=='maya' and draft['draft']['due']=='2026-12-11'
+    assert not jira.writes
+    old={'revision':draft['revision'],'decision':'approve'}
+    draft=client.post(path+'/prepare',json={'revision':draft['revision'],'target':'create','summary':'Run customer acceptance tests'}).json()
+    assert client.post(path+'/decide',json=old).status_code==409
+    decision={'decision':'approve','revision':draft['revision']}
+    applied=client.post(path+'/decide',json=decision).json()
+    assert applied['result']['url']=='https://atlas.atlassian.net/browse/DEL-1'
+    assert client.post(path+'/decide',json=decision).status_code==409
+    assert len(jira.writes)==1 and 'description' not in jira.writes[0]['fields']
+    ended(client,m)
+    next_m=create(client,'Next delivery',previous_id=m['id'])
+    jira.items['1']['fields']['status']['name']='Done'
+    assert client.get('/api/meetings/'+next_m['id']+'/jira/progress').json()[0]['status']=='Done'
+    unrelated=create(client,'Another project meeting',client.get('/api/meetings/'+m['id']+'/knowledge').json()['project_id'])
+    assert client.get('/api/meetings/'+unrelated['id']+'/jira/progress').json()==[]
+
+
+def test_uncertain_create_is_reconciled_without_replaying(app,client,jira):
+    _,path=setup_meeting(app,client)
+    draft=client.post(path+'/prepare',json={}).json()
+    jira.timeout=True
+    assert client.post(path+'/decide',json={'revision':draft['revision'],'decision':'approve'}).status_code==502
+    assert client.post(path+'/prepare',json={'revision':3}).status_code==409
+    verified=client.post(path+'/verify',json={'key':'DEL-1'})
+    assert verified.json()['status']=='applied' and len(jira.writes)==1
+
+
+def test_update_revalidates_target_and_evidence(app,client,jira):
+    m,path=setup_meeting(app,client)
+    jira.items['7']={'id':'7','key':'DEL-7','fields':{'project':jira.project,'summary':'Acceptance tests',
+        'assignee':None,'duedate':'2026-12-10','updated':'v1','status':{'name':'Open'}}}
+    first=client.post(path+'/prepare',json={}).json()
+    assert first['draft']['target']=='choose'
+    assert client.post(path+'/decide',json={'revision':1,'decision':'approve'}).status_code==409
+    second=client.post(path+'/prepare',json={'revision':1,'target':'DEL-7'}).json()
+    assert second['draft']['fields']=={'assignee':{'accountId':'maya'},'duedate':'2026-12-11'}
+    jira.items['7']['fields']['updated']='v2'
+    assert client.post(path+'/decide',json={'revision':2,'decision':'approve'}).status_code==409
+    third=client.post(path+'/prepare',json={'revision':2,'target':'DEL-7'}).json()
+    with app.state.store.scope(m['owner_id']) as r:
+        f=r.get(db.meeting_findings,third['finding_id'])
+        u=f['evidence'][0]['utterance_id']
+        r.change(db.utterances,u,content='Corrected transcript')
+    assert client.post(path+'/decide',json={'revision':3,'decision':'approve'}).status_code==409
+    assert not jira.writes
+
+
+def test_required_fields_skip_and_confirm_update(app,client,jira):
+    _,path=setup_meeting(app,client)
+    jira.required=[dict(fieldId='customfield_8',name='Customer tier',required=True)]
+    draft=client.post(path+'/prepare',json={}).json()
+    assert draft['draft']['missing']==['Customer tier']
+    assert client.post(path+'/decide',json={'revision':1,'decision':'approve'}).status_code==409
+    assert client.post(path+'/decide',json={'revision':1,'decision':'skip'}).json()['status']=='skipped'
+    jira.items['7']={'id':'7','key':'DEL-7','fields':{'project':jira.project,'summary':'Acceptance tests',
+        'assignee':jira.maya,'duedate':'2026-12-10','updated':'v1','status':{'name':'Open'}}}
+    client.post(path+'/prepare',json={'revision':2,'target':'DEL-7'}).raise_for_status()
+    client.post(path+'/decide',json={'revision':3,'decision':'approve'}).raise_for_status()
+    assert len(jira.writes)==1 and jira.writes[0]['fields']=={'duedate':'2026-12-11'}
+
+
+def test_overlapping_host_approvals_send_one_create(app,client,jira):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    _,path=setup_meeting(app,client)
+    draft=client.post(path+'/prepare',json={}).json()
+    entered,release=threading.Event(),threading.Event()
+    def delayed(req):
+        if req.method=='POST' and req.url.path.endswith('/issue'):
+            entered.set()
+            assert release.wait(5)
+        return jira(req)
+    app.state.jira.transport=httpx.MockTransport(delayed)
+    # A second application client on its own event loop models another worker.
+    with TestClient(app) as second:
+        second.cookies.update(client.cookies)
+        decision={'decision':'approve','revision':draft['revision']}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending=pool.submit(client.post,path+'/decide',json=decision)
+            try:
+                assert entered.wait(5)
+                assert second.post(path+'/decide',json=decision).status_code==409
+            finally:
+                release.set()
+            assert pending.result().status_code==200
+    assert len(jira.writes)==1
+
+
+def test_foreign_binding_issue_and_changed_binding_cannot_be_applied(app,client,jira,other):
+    m,path=setup_meeting(app,client)
+    assert other.get(path.rsplit('/',1)[0]).status_code==404
+    assert other.post(path+'/prepare',json={}).status_code==404
+    jira.items['8']={'id':'8','key':'OTHER-8','fields':{'project':{'id':'200'},'summary':'Different customer',
+        'assignee':None,'duedate':None,'updated':'v1','status':{'name':'Open'}}}
+    assert client.post(path+'/prepare',json={'target':'8'}).status_code==409
+    draft=client.post(path+'/prepare',json={}).json()
+    team=client.get('/api/meetings/'+m['id']+'/knowledge').json()['project_id']
+    client.delete('/api/jira/projects/'+team).raise_for_status()
+    client.put('/api/jira/projects/'+team,json={'site_id':'site','project_id':'100','type_id':'1'}).raise_for_status()
+    assert client.post(path+'/decide',json={'revision':draft['revision'],'decision':'approve'}).status_code==409
+    assert not jira.writes
+
+
+def test_new_match_after_draft_requires_another_review(app,client,jira):
+    _,path=setup_meeting(app,client)
+    draft=client.post(path+'/prepare',json={}).json()
+    jira.items['9']={'id':'9','key':'DEL-9','fields':{'project':jira.project,'summary':'Acceptance tests',
+        'assignee':None,'duedate':None,'updated':'v1','status':{'name':'Open'}}}
+    result=client.post(path+'/decide',json={'revision':draft['revision'],'decision':'approve'})
+    assert result.status_code==409 and 'matches' in result.json()['detail']
+    assert not jira.writes

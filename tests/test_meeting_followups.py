@@ -309,11 +309,13 @@ def test_per_meeting_picker_and_opening_card_match_across_projects(client, app, 
     first_drafts = ended(client, first)
     assert review(client, first, 'share', first_drafts[:3]).is_success
     second = create(client, 'Next weekly', previous_id=first['id'])
+    assert client.post(path(second) + '/utterances', json={'content':'The support review is complete.'}).is_success
     ended(client, second)
     external = create(client, 'Rollout', platform)
     add_item(client, app, external, 'Alice will send the rollout plan on Friday.', 'action_item', deadline_text='Friday')
     assert review(client, external, 'share', ended(client, external)).is_success
     blank = create(client, 'Projectless')
+    assert client.post(path(blank) + '/utterances', json={'content':'Planning starts today.'}).is_success
     ended(client, blank)
     live = create(client, 'Ongoing', support)
     foreign = create(other, 'Private', domain(other, 'Other'))

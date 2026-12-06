@@ -270,7 +270,22 @@ meeting_intervention_findings = owned_table('meeting_intervention_findings', mee
     Column('finding_id', String, ForeignKey('meeting_findings.id', ondelete='CASCADE'), nullable=False),
     constraints=(UniqueConstraint('intervention_id', 'finding_id'),))
 
-OWNED = [assistant_voice_settings, custom_voices, domains, sources, memories, versions, sessions, messages, proposals, actions, audit,
+jira_oauth_states = owned_table("jira_oauth_states", Column("nonce", String, unique=True, nullable=False))
+jira_accounts = owned_table("jira_accounts", Column("credentials", Text, nullable=False),
+    Column("expires", Float, nullable=False), Column("lease", Float, nullable=False),
+    Column("sites", JSON, nullable=False), constraints=(UniqueConstraint("owner_id"),))
+jira_projects = owned_table("jira_projects", domain_ref(),
+    Column("account_id", String, ForeignKey("jira_accounts.id", ondelete="CASCADE"), nullable=False),
+    Column("site_id", String, nullable=False), Column("url", String, nullable=False),
+    Column("project", JSON, nullable=False), Column("issue_type", JSON, nullable=False),
+    constraints=(UniqueConstraint("domain_id"),))
+jira_changes = owned_table("jira_changes", meeting_ref(),
+    Column("finding_id", String, ForeignKey("meeting_findings.id", ondelete="CASCADE"), nullable=False, unique=True),
+    Column("binding", String, nullable=False), Column("site_id", String, nullable=False),
+    Column("revision", Integer, nullable=False), Column("status", String, nullable=False),
+    Column("draft", JSON, nullable=False), Column("result", JSON, nullable=False))
+
+OWNED = [jira_oauth_states, jira_accounts, jira_projects, jira_changes, assistant_voice_settings, custom_voices, domains, sources, memories, versions, sessions, messages, proposals, actions, audit,
     meetings, recordings, audio_parts, utterances, meeting_sections, recording_summaries, recording_transcriptions, meeting_minutes, meeting_bots,
     meeting_agent_settings, meeting_agent_events, utterance_sources,
     meeting_knowledge, meeting_answer_sources, meeting_answer_checks, meeting_answer_traces, meeting_answer_triggers, meeting_proposal_links, meeting_speech, meeting_findings, meeting_finding_reviews, meeting_finding_progress,

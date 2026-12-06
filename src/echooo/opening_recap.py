@@ -9,7 +9,7 @@ from sqlalchemy import delete, select, update
 
 from echooo import database as db
 from echooo.contracts import Input
-from echooo.meeting_findings import digest
+from echooo.meeting_findings import digest, source_hash
 
 Section = Literal['summary', 'actions', 'questions']
 TITLES = {'summary': 'Meeting summary', 'actions': 'Action items', 'questions': 'Open questions'}
@@ -41,7 +41,7 @@ def short(text, limit):
     return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
 
 
-def materials(r, history, ids):
+def materials(r, history, ids, *, confirm=False):
     """Bound model input. Ignore private chat, assistant events and project memories."""
     if not ids:
         return []
@@ -70,17 +70,44 @@ def materials(r, history, ids):
                 overview = ' '.join(n.content.get('overview', '') for n in parts)
         recent = position < 3
         body = short(overview, 1800 if recent else 340)
-        if not body:
+        passages = select(db.utterances).where(u.owner_id == r.owner, u.meeting_id == m.id)
+        if body and confirm:
+            evidence = r.c.execute(passages.order_by(u.created_at, u.id)).mappings().all()
+        elif not body:
             # Sample the start and end so a long meeting's final decision is available.
-            passages = select(u.id, u.content, u.created_at).where(u.owner_id == r.owner, u.meeting_id == m.id)
-            first = r.c.execute(passages.order_by(u.created_at, u.id).limit(8 if recent else 1)).all()
-            last = r.c.execute(passages.order_by(u.created_at.desc(), u.id.desc()).limit(20 if recent else 2)).all()
-            ordered = {p.id: p for p in [*first, *reversed(last)]}
-            body = '\n'.join(short(p.content, 260) for p in ordered.values() if p.content.strip())
+            first = r.c.execute(passages.order_by(u.created_at, u.id).limit(8 if recent else 1)).mappings().all()
+            last = r.c.execute(passages.order_by(u.created_at.desc(), u.id.desc()).limit(20 if recent else 2)).mappings().all()
+            evidence = list({p['id']: p for p in [*first, *reversed(last)]}.values())
+            body = '\n'.join(short(p['content'], 260) for p in evidence if p['content'].strip())
         if body:
-            sources.append(dict(id=m.id, title=m.title, created_at=m.created_at, body=body, overview=bool(overview),
-                stamp=digest([m.id, m.title, m.project_id, m.revision, body])))
+            source = dict(id=m.id, title=m.title, created_at=m.created_at, body=body, overview=bool(overview),
+                stamp=digest([m.id, m.title, m.project_id, m.revision, body]))
+            if confirm:
+                source['anchor'] = dict(ids=[p['id'] for p in evidence], overview=bool(overview),
+                    fingerprint=evidence_stamp(m, evidence))
+            sources.append(source)
     return sources
+
+
+def evidence_stamp(meeting, passages):
+    return digest([meeting['title'], meeting['project_id'], sorted(source_hash(p) for p in passages)])
+
+
+def confirmed_sources(r, history, anchors):
+    """Verify only the inputs the host approved. Later recordings may add new utterances."""
+    h, u = history.c, db.utterances.c
+    meetings = r.c.execute(select(history).where(h.id.in_(anchors)).order_by(h.created_at.desc(), h.id.desc())).mappings()
+    result = []
+    for meeting in meetings:
+        anchor = anchors[meeting['id']]
+        rows = []
+        for start in range(0, len(anchor['ids']), 500):
+            rows.extend(r.c.execute(select(db.utterances).where(u.owner_id == r.owner, u.meeting_id == meeting['id'],
+                u.id.in_(anchor['ids'][start:start + 500]))).mappings())
+        if evidence_stamp(meeting, rows) != anchor['fingerprint']:
+            return []
+        result.append(dict(meeting, overview=anchor['overview']))
+    return result if len(result) == len(anchors) else []
 
 
 def reviewed_items(items):
@@ -175,10 +202,13 @@ def cached_preview(r, stamp):
         .order_by(p.c.created_at.desc()).limit(1)).mappings().first()
 
 
-def invalidate_source(r, mid):
+def invalidate_source(r, mid, utterance_ids=None):
     previews, recaps = db.recap_previews, db.meeting_recaps
     r.c.execute(delete(previews).where(previews.c.owner_id == r.owner,
         previews.c.brief['stamps'][mid].as_string().is_not(None)))
     for recap in r.list(recaps, recaps.c.brief['stamps'][mid].as_string().is_not(None)):
+        anchor = recap['brief'].get('anchors', {}).get(mid)
+        if anchor is not None and utterance_ids is not None and not set(anchor['ids']).intersection(utterance_ids):
+            continue
         r.c.execute(update(recaps).where(recaps.c.owner_id == r.owner, recaps.c.id == recap['id'],
-            recaps.c.revision == recap['revision']).values(brief={**recap['brief'], 'summary': '', 'stamps': {}}))
+            recaps.c.revision == recap['revision']).values(brief={**recap['brief'], 'summary': '', 'stamps': {}, 'anchors': {}}))

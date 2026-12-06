@@ -83,7 +83,7 @@ export function interventionHTML(p, reviews=[], ended=false, {local=false, speec
   const followup=responses||actionItems?`<details data-suggestion-details="answers-${esc(p.id)}"><summary>Participant replies${p.responses?.length?` · ${p.responses.length}`:''}</summary>${responses}${actionItems}</details>`:'';
   const id=esc(p.id);
   const meta=`<span class="intervention-meta"><span class="intervention-kind">${p.kind==='contradiction'?'Conflicting information':'Missing detail'}</span>${p.status==='proposed'?'':`<span>${esc(labels[p.status]||p.status)}</span>`}</span>`;
-  const history=reviews.map(r=>`<p>${esc(r.action)} · ${esc(new Date(r.created_at*1000).toLocaleString())}</p>${r.before.question!==r.after.question?`<blockquote>${esc(r.before.question)} → ${esc(r.after.question)}</blockquote>`:''}`).join('');
+  const history=reviews.map(r=>`<p>${esc(r.action)} · ${esc(new Date(r.created_at*1000).toLocaleString('en-US'))}</p>${r.before.question!==r.after.question?`<blockquote>${esc(r.before.question)} → ${esc(r.after.question)}</blockquote>`:''}`).join('');
   const body=`<div class="intervention-body"><p class="intervention-reason">${esc(p.reason)}</p>${followup}
     <details data-suggestion-details="${id}"><summary>Supporting conversation</summary>${evidence}${history?`<details data-suggestion-details="history-${id}"><summary>Review history · ${reviews.length}</summary>${history}</details>`:''}</details></div>`;
   const question=edit?`<div class="intervention-editor"><label for="question-${id}">Question</label><textarea id="question-${id}" data-question-draft required maxlength="1000" rows="3">${esc(editing.text)}</textarea>${meta}${body}</div>`
