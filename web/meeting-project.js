@@ -1,4 +1,4 @@
-import {mountRecapPicker, recapPickerHTML} from './meeting-series.js?v=meeting-recap-2';
+import {mountRecapPicker, recapPickerHTML} from './meeting-series.js?v=opening-room-2';
 
 const esc = (v='') => String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const available = m => m.visibility === 'shareable' && !m.audiences.length && (!m.expires_at || m.expires_at > Date.now()/1000);
@@ -21,20 +21,19 @@ export function newProjectMeeting({api,openDialog,field,projects,previous,onCrea
       </div></div>`;
   const goal=field('goal','Meeting goal','','text','maxlength="2000"');
   const goalField=`<details id="new-meeting-goal" ${previous?'':'hidden'}><summary>Meeting goal (optional)</summary>${goal}</details>`;
-  const body=previous ? title+project+goalField
+  const body=previous ? title+project+goalField+recapPickerHTML
     : `<div class="recap-basics">${title}${project}</div>${goalField}${recapPickerHTML}`;
   const modal=openDialog(previous?'Continue meeting':'New meeting',body,async fd=>{
     const choice=fd.get('project_id'), creating=choice===newProjectValue;
     const data={title:fd.get('title'),project_id:creating?null:choice||null,goal:previous||choice?fd.get('goal'):''};
     if(previous)data.previous_id=previous.id;
-    else data.source_meeting_ids=picker.selection();
     if(creating)data.new_project={name:fd.get('project_name').trim()};
-    onCreate(await api('/meetings','POST',data));
-  },previous?'Continue meeting':'Create meeting',{className:previous?'':'recap-dialog'});
-  if(previous)return modal;
+    onCreate(await picker.save(choice => api('/meetings','POST',{...data,...choice})));
+  },previous?'Continue meeting':'Create meeting',{className:'recap-dialog'});
+  const picker=mountRecapPicker(modal,{api,previousId:previous?.id});
+  if(previous){picker.load(null);return modal;}
 
   const select=modal.querySelector('#new-project'),name=modal.querySelector('#new-project-name');
-  const picker=mountRecapPicker(modal,{api});
   const conflict=modal.querySelector('#existing-project');
   const match=()=>projects.find(project=>project.name===name.value.trim());
   function validateName(){

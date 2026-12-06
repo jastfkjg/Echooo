@@ -1,10 +1,10 @@
 import {answerSources,answerTriggers,answerLink} from './answer-sources.js?v=4';
 import {BrowserAnswerSpeech} from './browser-answer-speech.js?v=streaming-3';
 import {mountFindings} from './meeting-findings.js?v=14';
-import {findPreviousFollowups} from './meeting-series.js?v=meeting-recap-2';
-import {mountFollowups} from './meeting-followups.js';
+import {findPreviousFollowups} from './meeting-series.js?v=opening-room-2';
+import {mountFollowups} from './meeting-followups.js?v=opening-room-2';
 import {mountInterventions} from './meeting-interventions.js?v=tracked-gaps-1';
-import {editMeetingKnowledge, reviewMeetingUpdate, newProjectMeeting} from './meeting-project.js?v=meeting-recap-2';
+import {editMeetingKnowledge, reviewMeetingUpdate, newProjectMeeting} from './meeting-project.js?v=opening-room-2';
 import {TranscriptUpdates} from './meeting-live.js?v=live-transcript-1';
 import {MeetingAudio} from './meeting-audio.js?v=browser-turns-1';
 import {groupTranscript, recordingContent, speakerName, transcriptMatches, searchParts, playingUtterance, minutesContent, transcriptRecords} from './meeting-transcript.js?v=meeting-transcript-9';
@@ -253,8 +253,8 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     const previousLink=$('#previous-meeting-link'),previousId=meeting.followups?.previous_id;
     previousLink.hidden=!previousId;
     if(previousId)previousLink.href='#meetings/'+encodeURIComponent(previousId);
-    $('#find-previous-followups').textContent=meeting.followups?.source_meeting_ids?.length?'Edit opening recap':'Find previous follow-ups';
-    $('#find-previous-followups').hidden=!meeting.followups?.can_continue||starting||!!capture||botBusy||meeting.recording;
+    $('#find-previous-followups').textContent=meeting.followups?.source_meeting_ids?.length||previousId?'Edit opening recap':'Choose previous meetings';
+    $('#find-previous-followups').hidden=!meeting.followups?.can_edit_opening||starting||!!capture||botBusy||meeting.recording;
     $('#continue-meeting').hidden=!completed||!meeting.knowledge?.project_id;
     $('#meeting-end').hidden=completed;$('#meeting-record').hidden=completed||botActive();
     $('.meeting-capture').hidden=completed||botActive();

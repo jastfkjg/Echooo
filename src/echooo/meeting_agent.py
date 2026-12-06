@@ -127,6 +127,8 @@ class MeetingAgent:
 
     def start(self):
         self.jobs = [asyncio.create_task(self.poll()), asyncio.create_task(self.work())]
+        if getattr(self.manager, 'followups', None):
+            self.jobs.append(asyncio.create_task(self.manager.followups.post_opening(self.row)))
 
     def valid(self):
         row = self.manager.row(self.who, self.mid)

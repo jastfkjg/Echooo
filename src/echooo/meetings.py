@@ -32,6 +32,7 @@ from echooo.meeting_links import answer_triggers
 from echooo.meeting_browser_answers import BrowserMeetingAnswers, history as browser_answer_history
 from echooo.meeting_findings import MeetingFindings, install_finding_routes, purge_findings
 from echooo import meeting_followups
+from echooo.opening_recap import RecapChoice, invalidate_source
 
 
 class MeetingInput(Input):
@@ -39,7 +40,7 @@ class MeetingInput(Input):
     project_id: str | None = None
 
 
-class NewMeetingInput(MeetingInput):
+class NewMeetingInput(MeetingInput, RecapChoice):
     previous_id: str | None = None
     source_meeting_ids: list[str] | None = None
     new_project: DomainInput | None = None
@@ -250,6 +251,7 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
                     db.meeting_agent_events.c.connection_id == 'browser-recording:' + rid):
                 r.remove(db.meeting_agent_events, event['id'])
             r.remove(db.recordings, rid)
+            invalidate_source(r, mid)
             meeting_debug.clear(who, mid)
             r.log("meeting.recording_deleted", meeting_id=mid, recording_id=rid)
         return view(who, mid)
@@ -288,10 +290,12 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
 
     @app.post("/api/meetings", status_code=201)
     async def create(request: Request, data: NewMeetingInput):
+        if data.source_meeting_ids is None and data.preview_id:
+            raise Problem('Choose the source meetings for this opening recap.')
         with store.scope(owner(request)) as r:
             project_id = data.project_id
             if data.previous_id:
-                if data.source_meeting_ids is not None:
+                if data.source_meeting_ids and not data.preview_id:
                     raise Problem('Choose a meeting series or individual meetings.')
                 project_id = followups.previous_project(r, data.previous_id, project_id)
             if project_id:
@@ -304,9 +308,9 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
             if data.previous_id:
                 recap = meeting_followups.settings_for(r, meeting['id'])
                 followups.link_series(r, recap, data.previous_id)
-            elif data.source_meeting_ids is not None:
+            if data.source_meeting_ids is not None:
                 recap = meeting_followups.settings_for(r, meeting['id'])
-                meeting_followups.save_sources(r, meeting, project_id, recap, data.source_meeting_ids)
+                meeting_followups.save_sources(r, meeting, project_id, recap, data.source_meeting_ids, data)
             if project_id or data.goal:
                 r.add(db.meeting_knowledge, meeting_id=meeting['id'], project_id=project_id,
                     goal=data.goal.strip(), reference_ids=[], grants=[], revision=1)
@@ -463,6 +467,7 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
             if mid in captures:
                 raise Problem("Pause recording before deleting this meeting.", 409)
             app.state.service.purge_meeting_evidence(r, mid)
+            invalidate_source(r, mid)
             r.remove(db.meetings, mid)
             meeting_debug.clear(who, mid)
         return {"ok": True}
@@ -494,6 +499,7 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
                         'content_edited': state.get('content_edited', False) or data.content != u['content'],
                         'speaker_edited': state.get('speaker_edited', False) or data.speaker != u['speaker']})
                 r.change(db.meetings, mid, revision=m["revision"] + 1)
+                invalidate_source(r, mid)
                 # Later sections may have used this utterance as context.
                 for s in r.list(db.meeting_sections, db.meeting_sections.c.meeting_id == mid):
                     r.change(db.meeting_sections, s["id"], status="stale")

@@ -6,8 +6,9 @@ from typing import Literal
 from fastapi import Query, Request
 from pydantic import Field
 from sqlalchemy import case, func, select, tuple_, update
+from sqlalchemy.exc import IntegrityError
 
-from echooo import assistant_voice, database as db
+from echooo import assistant_voice, database as db, opening_recap as briefs
 from echooo.contracts import Input
 from echooo.meeting_findings import digest, evidence_current
 from echooo.meeting_knowledge import lock_meeting, participation_started
@@ -33,6 +34,7 @@ class CardAction(Input):
     token: str
     ids: list[str] = Field(default_factory=list, max_length=3)
     delivery: Literal['browser', 'meeting'] = 'browser'
+    sections: list[briefs.Section] | None = Field(default=None, max_length=3)
 
 
 class ContinueMeeting(Input):
@@ -42,7 +44,7 @@ class ContinueMeeting(Input):
     recap_revision: int = Field(ge=0)
 
 
-class RecapSources(Input):
+class RecapSources(briefs.RecapChoice):
     source_meeting_ids: list[str]
     knowledge_revision: int = Field(ge=0)
     recap_revision: int = Field(ge=0)
@@ -55,7 +57,7 @@ def changed():
 def settings_for(r, mid):
     rows = r.list(db.meeting_recaps, db.meeting_recaps.c.meeting_id == mid)
     return rows[0] if rows else dict(meeting_id=mid, series_id=mid, previous_id=None,
-        selection=None, source_meeting_ids=None, skipped=False, revision=0)
+        selection=None, source_meeting_ids=None, brief=None, skipped=False, revision=0)
 
 
 def save_version(r, table, row, **values):
@@ -125,13 +127,16 @@ def candidates(r, meetings, project_id, *, shared=False, findings=None, sources=
     return items
 
 
-def card_token(mid, revision, cfg, items):
-    return digest([mid, revision, cfg['revision'], [i['token'] for i in items]])
+def card_token(mid, revision, cfg, items, sections=None):
+    version = [mid, revision, cfg['revision'], [i['token'] for i in items]]
+    if sections is not None:
+        version.append(sections)
+    return digest(version)
 
 
 def project_history(r, project=None, before=None, *, include_unassigned=False):
     m, k, s, d = db.meetings, db.meeting_knowledge, db.meeting_recaps, db.domains
-    query = (select(m.c.id, m.c.title, m.c.created_at, k.c.project_id, d.c.name.label('project_name'),
+    query = (select(m.c.id, m.c.title, m.c.created_at, m.c.revision, k.c.project_id, d.c.name.label('project_name'),
             func.coalesce(s.c.series_id, m.c.id).label('series_id'))
         .select_from(m).outerjoin(k, (k.c.meeting_id == m.c.id) & (k.c.owner_id == r.owner))
         .outerjoin(d, (d.c.id == k.c.project_id) & (d.c.owner_id == r.owner))
@@ -195,8 +200,10 @@ def list_series(r, project, before, search, offset):
     return {'series': list(series.values()), 'has_more': len(page) > limit}
 
 
-def recap_source_options(r, project, before):
+def recap_source_options(r, project, before, series_id=None):
     history = project_history(r, project, before, include_unassigned=True)
+    if series_id:
+        history = select(history).where(history.c.series_id == series_id).subquery()
     h = history.c
     query = select(h.id, h.title, h.project_name, h.created_at).order_by(h.created_at.desc(), h.id.desc())
     rows = {m['id']: dict(m, count=0, preview=[]) for m in r.c.execute(query).mappings()}
@@ -209,14 +216,38 @@ def recap_source_options(r, project, before):
     return list(rows.values())
 
 
-def save_sources(r, meeting, project, settings, source_ids):
+def source_history(r, project, before, source_ids, series_id=None):
     ids = list(dict.fromkeys(source_ids))
+    history = project_history(r, project, before, include_unassigned=True)
     if ids:
-        history = project_history(r, project, meeting['created_at'], include_unassigned=True)
-        found = r.c.scalars(select(history.c.id).where(history.c.id.in_(ids))).all()
+        eligible = select(history.c.id).where(history.c.id.in_(ids))
+        if series_id:
+            eligible = eligible.where(history.c.series_id == series_id)
+        found = r.c.scalars(eligible).all()
         if len(found) != len(ids):
             raise Problem('The available meetings changed. Reopen the meeting list and try again.', 409)
-    save_version(r, db.meeting_recaps, settings, source_meeting_ids=ids, selection=None, skipped=False)
+    return history, ids
+
+
+def preview_content(r, history, ids):
+    material = briefs.materials(r, history, ids)
+    items = [i for _, i in shared_history_items(r, history, history.c.id.in_(ids))] if ids else []
+    return material, items, briefs.signature(ids, material, items)
+
+
+def save_sources(r, meeting, project, settings, source_ids, choice=None):
+    series = settings['series_id'] if settings.get('previous_id') else None
+    history, ids = source_history(r, project, meeting['created_at'], source_ids, series)
+    brief = None
+    if choice and choice.preview_id:
+        _, _, signature = preview_content(r, history, ids)
+        saved = r.get(db.recap_previews, choice.preview_id)
+        if (not saved or saved['signature'] != signature or
+                saved['created_at'] < time.time() - briefs.PREVIEW_LIFETIME):
+            raise Problem('The opening preview changed. Refresh it before saving.', 409)
+        brief = saved['brief']
+    save_version(r, db.meeting_recaps, settings, source_meeting_ids=ids, selection=None,
+        brief=brief, skipped=False)
 
 
 def opening(r, meeting, cfg, settings):
@@ -234,9 +265,10 @@ def opening(r, meeting, cfg, settings):
         events = r.list(db.meeting_agent_events, db.meeting_agent_events.c.meeting_id == mid,
             db.meeting_agent_events.c.source_key.startswith(prefix))
         delivery = events[-1] if events else None
-        if delivery and delivery['status'] == 'spoken':
+        if delivery and delivery['status'] == 'spoken' and not settings.get('brief'):
             return None
-    history = project_history(r, project, meeting['created_at'])
+    brief = settings.get('brief')
+    history = project_history(r, project, meeting['created_at'], include_unassigned=bool(brief))
     filters = []
     if sources is not None:
         filters.append(history.c.id.in_(sources))
@@ -252,11 +284,26 @@ def opening(r, meeting, cfg, settings):
         items = sorted((i for i in items if scores[i['id']]), key=lambda i: scores[i['id']], reverse=True)
     elif selection is not None:
         items = [i for i in items if i['id'] in selection]
-    items = items[:3]
-    if not items:
+    sections = None
+    if brief:
+        approved = {i['id']: i['token'] for i in brief['items']}
+        items = [i for i in items if approved.get(i['id']) == i['token']]
+        # Withdraw a summary if a contributing meeting, transcript or its project changed.
+        current = briefs.materials(r, history, list(brief['stamps'])) if brief['summary'] else []
+        if brief['stamps'] != briefs.source_stamps(current):
+            brief = {**brief, 'summary': ''}
+        sections = briefs.available_sections(brief, items)
+    else:
+        items = items[:3]
+    if not sections and not items:
         return None
-    token = card_token(mid, settings['revision'], cfg, items)
+    token = card_token(mid, settings['revision'], cfg, items, sections)
     card = dict(mode='suggested' if suggested else 'ready', items=items, token=token)
+    if sections:
+        claims = r.list(db.meeting_agent_events, db.meeting_agent_events.c.connection_id == 'opening:' + mid)
+        card.update(sections=sections, text=briefs.text_for(sections),
+            delivery={c['source_key']: c['status'] for c in claims},
+            voice_sections=[])
     if (delivery and delivery['source_key'] == prefix + token and delivery['status'] in {'queued', 'thinking', 'speaking'}
             and time.time() - delivery['created_at'] < 180):
         card['mode'] = 'queued'
@@ -286,9 +333,38 @@ class MeetingFollowups:
         settings = settings_for(r, mid)
         return dict(previous_id=settings['previous_id'], recap_revision=settings['revision'],
             source_meeting_ids=settings['source_meeting_ids'],
+            voice_sections=[],
+            can_edit_opening=meeting['status'] == 'active' and not cfg.get('project_locked'),
             can_continue=meeting['status'] == 'active' and settings['series_id'] == mid and not cfg.get('project_locked'),
             items=candidates(r, {mid: meeting}, cfg.get('project_id'), findings=findings, sources=sources) if meeting['status'] == 'ended' else [],
             opening=opening(r, meeting, cfg, settings))
+
+    async def preview(self, who, data):
+        def inputs(r):
+            project, before, series = data.project_id, None, None
+            if data.meeting_id:
+                meeting = need(r.get(db.meetings, data.meeting_id), 'Meeting')
+                project = self.knowledge.config(r, meeting['id'])['project_id']
+                before = meeting['created_at']
+                settings = settings_for(r, meeting['id'])
+                series = settings['series_id'] if settings['previous_id'] else None
+            history, ids = source_history(r, project, before, data.source_meeting_ids, series)
+            return preview_content(r, history, ids)
+
+        with self.store.scope(who) as r:
+            material, items, stamp = inputs(r)
+            preview = briefs.cached_preview(r, stamp)
+        if not preview or preview['brief'].get('notice'):
+            summary, notice = await briefs.summarize(self.knowledge.ai, self.bots.settings.llm_provider == 'mock', material)
+            with self.store.scope(who) as r:
+                if inputs(r)[2] != stamp:
+                    raise Problem('The selected meetings changed. Refresh the preview.', 409)
+                preview = r.add(db.recap_previews, signature=stamp, brief=dict(summary=summary, notice=notice,
+                    stamps=briefs.source_stamps(material), items=briefs.reviewed_items(items)))
+        sections = briefs.available_sections(preview['brief'], items)
+        visible_ids = {line.get('item_id') for section in sections for line in section['lines']}
+        return dict(preview_id=preview['id'], sections=sections, text=briefs.text_for(sections),
+            notice=preview['brief'].get('notice', ''), more_items=[i['statement'] for i in items if i['id'] not in visible_ids])
 
     def previous_project(self, r, previous_id, project, before=None):
         previous = need(r.get(db.meetings, previous_id), 'Previous meeting')
@@ -309,14 +385,14 @@ class MeetingFollowups:
             meeting = lock_meeting(r, mid)
             cfg = self.knowledge.config(r, mid)
             settings = settings_for(r, mid)
-            if settings['series_id'] != mid:
+            if settings['series_id'] != mid and not isinstance(data, RecapSources):
                 raise Problem('This meeting already belongs to a series.', 409)
             if meeting['status'] != 'active' or participation_started(r, mid):
                 raise Problem('Choose previous meetings before recording or participation begins.', 409)
             if cfg['revision'] != data.knowledge_revision or settings['revision'] != data.recap_revision:
                 raise Problem('Meeting settings changed. Reopen the meeting list.', 409)
             if isinstance(data, RecapSources):
-                save_sources(r, meeting, cfg['project_id'], settings, data.source_meeting_ids)
+                save_sources(r, meeting, cfg['project_id'], settings, data.source_meeting_ids, data)
                 r.log('meeting.recap_sources_changed', meeting_id=mid, count=len(set(data.source_meeting_ids)))
                 return
             project = self.previous_project(r, data.previous_id, data.project_id, meeting['created_at'])
@@ -397,6 +473,52 @@ class MeetingFollowups:
         with self.store.scope(agent.who) as r:
             self.card(r, agent.mid, event['source_key'].split(':')[-1], {'queued'})
 
+    def claim_opening(self, who, mid):
+        """A claim belongs to the meeting, even if a new bot connection replaces the first."""
+        with self.store.scope(who) as r:
+            meeting = lock_meeting(r, mid)
+            settings = settings_for(r, mid)
+            if not settings.get('brief'):
+                return None
+            if r.list(db.meeting_agent_events, db.meeting_agent_events.c.connection_id == 'opening:' + mid,
+                    db.meeting_agent_events.c.source_key == 'chat'):
+                return None
+            card = opening(r, meeting, self.knowledge.config(r, mid), settings)
+            if not card or not card.get('sections'):
+                return None
+            try:
+                with r.c.begin_nested():
+                    event = r.add(db.meeting_agent_events, meeting_id=mid, connection_id='opening:' + mid,
+                        source_key='chat', audience='public', sender=who,
+                        request='Opening recap', response='', status='sending', error='')
+            except IntegrityError:
+                return None
+            return event, card
+
+    async def post_opening(self, row):
+        who, mid = row['owner_id'], row['meeting_id']
+        live = self.bots.row(who, mid)
+        if (not live or row['id'] != live['id'] or live['desired_state'] != 'joined' or
+                live['state'] not in {'joined_not_recording', 'joined_recording', 'joined_recording_paused',
+                                      'joined_recording_permission_denied'} or time.time() >= live['deadline']):
+            return
+        claim = self.claim_opening(who, mid)
+        if not claim:
+            return
+        event, card = claim
+        with self.store.scope(who) as r:
+            prefs = r.list(db.meeting_agent_settings, db.meeting_agent_settings.c.connection_id == row['id'])
+        status, error = 'skipped', ''
+        if not prefs or prefs[0]['chat_enabled']:
+            try:
+                await self.bots.client.send_chat(live['provider_id'], card['text'], exact=True)
+                status = 'submitted'
+            except Exception:
+                # The provider may have accepted the POST before disconnecting.
+                status, error = 'uncertain', 'Chat delivery could not be confirmed.'
+        with self.store.scope(who) as r:
+            r.change(db.meeting_agent_events, event['id'], status=status, error=error)
+
     async def act(self, who, mid, data):
         if data.action in {'played', 'cancel'}:
             with self.store.scope(who) as r:
@@ -423,7 +545,9 @@ class MeetingFollowups:
                     raise changed()
                 save_version(r, db.meeting_recaps, settings, selection=list(dict.fromkeys(data.ids)))
                 return {}
-        text = spoken_text(card['items'])
+        text = (briefs.text_for(card['sections'], data.sections) if 'sections' in card else spoken_text(card['items']))
+        if not text:
+            raise Problem('Choose at least one available section to read aloud.')
         if data.delivery == 'meeting':
             row = self.bots.row(who, mid)
             agent = self.bots.agents.get(row['id']) if row else None
@@ -441,7 +565,7 @@ class MeetingFollowups:
         with self.store.scope(who) as r:
             meeting, cfg, settings, card = self.card(r, mid, data.token, {'ready'})
             settings = save_version(r, db.meeting_recaps, settings)
-            token = card_token(mid, settings['revision'], cfg, card['items'])
+            token = card_token(mid, settings['revision'], cfg, card['items'], card.get('sections'))
             key = f'recap:{settings["revision"]}:{token}'
             if data.delivery == 'browser':
                 r.add(db.meeting_agent_events, meeting_id=mid, connection_id='browser-recap', source_key=key,
@@ -453,14 +577,25 @@ class MeetingFollowups:
 
 
 def install_routes(app, manager, owner):
+    @app.post('/api/meeting-recap-preview')
+    async def preview(request: Request, data: briefs.PreviewRequest):
+        return await manager.preview(owner(request), data)
+
     @app.get('/api/meeting-recap-sources')
-    async def sources(request: Request, project_id: str | None = None, meeting_id: str | None = None):
+    async def sources(request: Request, project_id: str | None = None, meeting_id: str | None = None, previous_id: str | None = None):
         with manager.store.scope(owner(request)) as r:
             before = None
+            series_id = None
             if meeting_id:
                 before = need(r.get(db.meetings, meeting_id), 'Meeting')['created_at']
                 project_id = manager.knowledge.config(r, meeting_id)['project_id']
-            return recap_source_options(r, project_id, before)
+                current = settings_for(r, meeting_id)
+                if current['previous_id']:
+                    series_id = current['series_id']
+            if previous_id:
+                project_id = manager.previous_project(r, previous_id, project_id, before)
+                series_id = settings_for(r, previous_id)['series_id']
+            return recap_source_options(r, project_id, before, series_id)
 
     @app.put('/api/meetings/{mid}/recap-sources')
     async def set_sources(request: Request, mid: str, data: RecapSources):

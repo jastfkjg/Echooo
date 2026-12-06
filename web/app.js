@@ -2,8 +2,8 @@ import {mountAssistantVoice} from './assistant-voice-settings.js?v=1';
 let disposeAssistantVoice=()=>{};
 import {showMeetingDebug} from './meeting-debug.js?v=5';
 import { Voice } from './voice.js';
-import {showMeetings, leaveMeeting} from './meetings.js?v=meeting-recap-2';
-import {newProjectMeeting} from './meeting-project.js?v=meeting-recap-2';
+import {showMeetings, leaveMeeting} from './meetings.js?v=opening-room-2';
+import {newProjectMeeting} from './meeting-project.js?v=opening-room-2';
 import { voiceControls, sessionHeader, updateVoiceUI } from './chat-ui.js';
 import {sessionStatus, filterSessions, privateContextForm, bindPrivateContext} from './session-ui.js?v=project-simple-3';
 import {enhanceSelects} from './select.js';
@@ -58,7 +58,7 @@ async function api(path, method='GET', data) {
   const result = await response.json();
   if (!response.ok) {
     const detail = typeof result.detail==='string' ? result.detail : (result.detail||[]).map(x=>`${x.loc?.slice(1).join('.')}: ${x.msg}`).join('\n');
-    throw new Error(detail || 'The operation could not be completed. Please try again.');
+    throw Object.assign(new Error(detail || 'The operation could not be completed. Please try again.'), {status:response.status});
   }
   return result;
 }

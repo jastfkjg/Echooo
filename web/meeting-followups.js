@@ -1,3 +1,4 @@
+import {recapContent, sectionChoices} from './recap-content.js?v=opening-room-2';
 import {serverAudioURL} from './server-audio.js?v=1';
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -20,7 +21,32 @@ function reviewHTML(items,knowledge,processing){
     ${count&&project&&!processing?`<button class="btn primary" data-action="share">Confirm &amp; share ${count===1?'draft':`${count} drafts`}</button>`:''}</details>`;
 }
 
-function openingHTML(card,playing,online,busy){
+function openingHTML(card,playing,online,busy,chosen){
+  if (card.sections) {
+    const queued = card.mode === 'queued';
+    const actions = line => {
+      if (!line.item_id) return '';
+      const item = card.items.find(i => i.id === line.item_id);
+      return `<small class="recap-source"><a href="#meetings/${encodeURIComponent(line.source_id)}">${esc(line.source)}</a>
+        ${!queued && !playing && item ? ` · <button class="meeting-text-button" data-action="close" data-id="${esc(item.id)}">${closeLabel(item)}</button>` : ''}</small>`;
+    };
+    const visible = new Set(card.sections.flatMap(s=>s.lines.map(l=>l.item_id)));
+    const extra = card.items.filter(i=>!visible.has(i.id));
+    const fullList = extra.length ? `<details data-extra><summary>More shared follow-ups (${extra.length})</summary><ul>${extra.map(i=>
+      `<li>${esc(i.statement)}${actions({item_id:i.id,source:i.meeting_title,source_id:i.meeting_id})}</li>`).join('')}</ul></details>` : '';
+    const chat = card.delivery.chat;
+    const status = chat === 'submitted' ? 'Posted to meeting chat.' : ['sending','uncertain'].includes(chat)
+      ? 'Meeting chat delivery is unconfirmed.' : chat === 'skipped' ? 'Meeting chat was turned off.'
+      : 'Echooo will post this recap when it joins the meeting.';
+    return `<div class="meeting-section-heading"><h2>Opening recap</h2></div>${recapContent(card.sections, actions)}${fullList}
+      <p class="muted recap-delivery" role="status">${status}</p>
+      <details data-read-parts><summary>Sections to read aloud</summary>
+      <fieldset class="recap-read-parts" aria-label="Sections to read aloud">${sectionChoices(card.sections, chosen)}</fieldset></details>
+      <div class="actions">${playing ? '<button class="btn" data-action="stop">Stop playback</button>'
+        : queued ? `<span role="status">Recap playback in progress</span>${online?'<button class="btn" data-action="stop-room">Stop playback</button>':''}`
+        : `<button class="btn primary" data-action="speak">${busy === 'speak' ? 'Preparing audio…' : online ? 'Read to meeting' : 'Read aloud'}</button>`}
+      </div>`;
+  }
   const suggested=card.mode==='suggested',queued=card.mode==='queued';
   return `<div class="meeting-section-heading"><h2>${suggested?'Suggested follow-ups':'Opening recap'}</h2></div>
     <ul>${card.items.map(i=>`<li><p>${esc(i.statement)}</p><small>${meta(i)}${meta(i)?' · ':''}<a href="#meetings/${encodeURIComponent(i.meeting_id)}">${esc(i.meeting_title)}</a></small>
@@ -31,26 +57,36 @@ function openingHTML(card,playing,online,busy){
 
 export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,botActive,guardLocal}){
   let meeting,lastHTML,busy=false,disposed=false,playback=null,generation=0;
+  let chosen = null;
   function render(next){
     meeting=next;
     const {opening,items=[]}=next.followups||{};
     if(playback&&(!opening||![playback.token,playback.previous].includes(opening.token)||botActive()))stop();
     const progress=next.finding_progress;
     const processing=progress?.updating_recordings?.length>0||progress?.pending>0&&progress.phase!=='unavailable';
-    let html=opening?openingHTML(opening,!!playback,botActive(),busy):'';
+    const keys=opening?.sections?.map(s=>s.key) || [];
+    if(keys.length && chosen===null)chosen=new Set(keys);
+    const selected=keys.filter(key=>chosen?.has(key));
+    let html=opening?openingHTML(opening,!!playback,botActive(),busy,selected):'';
     if(next.status==='ended'){
       if(items.length)html=reviewHTML(items,next.knowledge,processing);
       else if(processing)html=`<p role="status">${progress.phase==='error'?'Follow-up extraction needs attention in Review.':'Preparing follow-up drafts…'}</p>`;
     }
     if(html!==lastHTML){
-      const expanded=root.querySelector('[data-list]')?.open;
+      const expanded=root.querySelector('[data-list]')?.open, partsOpen=root.querySelector('[data-read-parts]')?.open;
       root.innerHTML=html;lastHTML=html;
       if(expanded&&root.querySelector('[data-list]'))root.querySelector('[data-list]').open=true;
+      if(partsOpen&&root.querySelector('[data-read-parts]'))root.querySelector('[data-read-parts]').open=true;
     }
     root.hidden=!html;
     root.setAttribute('aria-busy',String(Boolean(busy)));
-    root.querySelectorAll('button').forEach(b=>{b.disabled=Boolean(busy);});
+    root.querySelectorAll('button').forEach(b=>{b.disabled=Boolean(busy)||Boolean(keys.length && b.dataset.action==='speak' && !selected.length);});
   }
+  root.onchange=({target})=>{
+    if(!target.closest('[data-read-parts]'))return;
+    target.checked?chosen.add(target.value):chosen.delete(target.value);
+    render(meeting); root.querySelector(`[data-read-parts] input[value="${target.value}"]`)?.focus();
+  };
   function stop(outcome='cancel'){
     generation++;
     if(!playback)return;
@@ -65,7 +101,8 @@ export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,bot
 
   async function speak(card){
     const run=++generation;
-    const result=await act('speak',card.token,{delivery:botActive()?'meeting':'browser'});
+    const result=await act('speak',card.token,{delivery:botActive()?'meeting':'browser',
+      ...(card.sections ? {sections:card.sections.filter(s=>chosen.has(s.key)).map(s=>s.key)} : {})});
     if(!result.audio)return;
     if(disposed||run!==generation){await act('cancel',result.token);return;}
     const url=serverAudioURL(result.audio),audio=new Audio(url);
@@ -111,9 +148,10 @@ export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,bot
       else if(action==='skip')await act('skip',opening.token);
       else if(action==='speak')await speak(opening);
       else if(action==='stop')await stop();
+      else if(action==='stop-room')await api(`${base}/bot/stop`,'POST');
       else await review(action,[item]);
     }catch(e){if(!disposed)toast(e.message);}
     finally{if(!disposed){busy=false;render(meeting);await refresh().catch(e=>toast(e.message));}}
   };
-  return {render,stop,dispose(){disposed=true;stop();root.onclick=null;}};
+  return {render,stop,dispose(){disposed=true;stop();root.onclick=null;root.onchange=null;}};
 }

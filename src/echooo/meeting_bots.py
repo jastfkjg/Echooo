@@ -136,9 +136,11 @@ class AttendeeClient:
             params['cursor'] = cursor
         raise ValueError('Too many chat pages')
 
-    async def send_chat(self, provider_id, text, recipient=None):
-        # The provider rejects non-BMP characters. Recipient selection is application policy.
-        text = ''.join(c for c in text if ord(c) <= 0xffff)
+    async def send_chat(self, provider_id, text, recipient=None, *, exact=False):
+        # Some chat backends reject non-BMP characters. For a host-approved message,
+        # surface delivery failure rather than silently changing the reviewed text.
+        if not exact:
+            text = ''.join(c for c in text if ord(c) <= 0xffff)
         payload = {'message': text, 'to': 'specific_user' if recipient else 'everyone'}
         if recipient:
             payload['to_user_uuid'] = recipient
@@ -377,6 +379,9 @@ class MeetingBots:
                 await self.agents[row['id']].stop(all_replies=True)
             if row['desired_state'] == 'joined' and time.time() < row['deadline']:
                 self.ensure_agent(row)
+                if (row['state'] in {'joined_not_recording', 'joined_recording_paused', 'joined_recording_permission_denied'}
+                        and getattr(self, 'followups', None)):
+                    await self.followups.post_opening(row)
             if row['desired_state'] == 'left' or time.time() >= row['deadline']:
                 self.update(row, desired_state='left')
                 await self.disconnect(row['id'])
