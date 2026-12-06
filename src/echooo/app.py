@@ -458,7 +458,7 @@ def create_app(settings: Settings | None = None, store: db.Store | None = None) 
     @app.get("/api/export")
     async def export(request: Request):
         with store.scope(owner(request)) as r:
-            result = {t.name: r.list(t) for t in db.OWNED if t is not db.audio_parts}
+            result = {t.name: r.list(t) for t in db.OWNED if t not in (db.audio_parts, db.recap_previews)}
             result["audio_export_note"] = "Download original audio from each meeting recording. Binary audio is excluded from JSON."
             result["exported_at"] = time.time()
             return JSONResponse(result, headers={"Content-Disposition": 'attachment; filename="echooo-export.json"'})

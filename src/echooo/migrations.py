@@ -16,8 +16,10 @@ def add_recap_sources(engine):
             c.execute(text('SELECT pg_advisory_xact_lock(76823917)'))
         else:
             c.exec_driver_sql('BEGIN IMMEDIATE')
-        if 'source_meeting_ids' not in {col['name'] for col in inspect(c).get_columns('meeting_recaps')}:
-            c.execute(text('ALTER TABLE meeting_recaps ADD COLUMN source_meeting_ids JSON'))
+        existing = {col['name'] for col in inspect(c).get_columns('meeting_recaps')}
+        for name in ('source_meeting_ids', 'brief'):
+            if name not in existing:
+                c.execute(text(f'ALTER TABLE meeting_recaps ADD COLUMN {name} JSON'))
 
 
 def allow_unscoped_private_chats(engine):

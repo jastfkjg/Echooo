@@ -29,7 +29,7 @@ class Connector:
     async def chat_messages(self, *_):
         return []
 
-    async def send_chat(self, provider_id, text, recipient=None):
+    async def send_chat(self, provider_id, text, recipient=None, *, exact=False):
         self.chats.append((text, recipient))
         return {}
 
