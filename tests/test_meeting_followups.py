@@ -148,6 +148,8 @@ async def test_speech_is_explicit_revalidated_and_dismissed_after_playback(clien
     monkeypatch.setattr(assistant_voice, 'synthesize', synthesize)
     card = view(client, next_m)['opening']
     assert said == []
+    assert act(client, next_m, 'speak', card).status_code == 409
+    app.state.meeting_bots.captures.add(next_m['id'])
     result = act(client, next_m, 'speak', card).json()
     assert len(said) == 1 and 'Who will own the launch?' in said[0]
     assert result['audio'] == 'test-audio'
@@ -163,6 +165,8 @@ async def test_speech_is_explicit_revalidated_and_dismissed_after_playback(clien
     agent.settings = replace(agent.settings, assistant_tts_providers='cosyvoice')
     card = view(client, online)['opening']
     assert agent.queue.empty()
+    assert act(client, online, 'speak', card, delivery='meeting').status_code == 409
+    agent.manager.sockets[agent.cid] = object()
     assert act(client, online, 'speak', card, delivery='meeting').json() == {'queued': True}
     event = agent.queue.get_nowait()
     assert event['request'] == said[0]

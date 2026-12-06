@@ -301,7 +301,12 @@ def opening(r, meeting, cfg, settings):
     card = dict(mode='suggested' if suggested else 'ready', items=items, token=token)
     if sections:
         claims = r.list(db.meeting_agent_events, db.meeting_agent_events.c.connection_id == 'opening:' + mid)
+        summary_sources = current if brief['summary'] else []
+        if brief.get('notice'):
+            # During a model outage the opening uses at most two saved overviews.
+            summary_sources = [m for m in summary_sources if m['overview']][:2]
         card.update(sections=sections, text=briefs.text_for(sections),
+            summary_sources=[{k: m[k] for k in ('id', 'title', 'created_at')} for m in summary_sources],
             delivery={c['source_key']: c['status'] for c in claims},
             voice_sections=[])
     if (delivery and delivery['source_key'] == prefix + token and delivery['status'] in {'queued', 'thinking', 'speaking'}
@@ -331,13 +336,30 @@ class MeetingFollowups:
     def view(self, r, meeting, cfg, findings=None, sources=None):
         mid = meeting['id']
         settings = settings_for(r, mid)
+        card = opening(r, meeting, cfg, settings)
+        if card:
+            card['room_audio_ready'] = self.room_speaker(r.owner, mid) is not None
         return dict(previous_id=settings['previous_id'], recap_revision=settings['revision'],
             source_meeting_ids=settings['source_meeting_ids'],
             voice_sections=[],
             can_edit_opening=meeting['status'] == 'active' and not cfg.get('project_locked'),
             can_continue=meeting['status'] == 'active' and settings['series_id'] == mid and not cfg.get('project_locked'),
             items=candidates(r, {mid: meeting}, cfg.get('project_id'), findings=findings, sources=sources) if meeting['status'] == 'ended' else [],
-            opening=opening(r, meeting, cfg, settings))
+            opening=card)
+
+    def room_speaker(self, who, mid):
+        row = self.bots.row(who, mid)
+        if not row or row['id'] not in self.bots.sockets:
+            return None
+        agent = self.bots.agents.get(row['id'])
+        if agent and agent.valid() and agent.prefs['voice_enabled'] and assistant_voice.providers(agent.settings):
+            return agent
+        return None
+
+    def require_local_recording(self, who, mid):
+        self.bots.require_detached(who, mid)
+        if mid not in self.bots.captures:
+            raise Problem('Start recording to play the recap on this device.', 409)
 
     async def preview(self, who, data):
         def inputs(r):
@@ -549,18 +571,17 @@ class MeetingFollowups:
         if not text:
             raise Problem('Choose at least one available section to read aloud.')
         if data.delivery == 'meeting':
-            row = self.bots.row(who, mid)
-            agent = self.bots.agents.get(row['id']) if row else None
-            if not agent or not agent.valid() or not agent.prefs['voice_enabled'] or not assistant_voice.providers(agent.settings):
+            agent = self.room_speaker(who, mid)
+            if not agent:
                 raise Problem('Connect the meeting bot and enable voice replies to read the recap aloud.', 409)
         else:
-            self.bots.require_detached(who, mid)
+            self.require_local_recording(who, mid)
             provider = assistant_voice.factory(self.store, who, self.bots.settings)
             try:
                 audio = await assistant_voice.synthesize(provider, text)
             except Exception as exc:
                 raise Problem('Could not generate the recap audio. Check Assistant voice and try again.', 503) from exc
-            self.bots.require_detached(who, mid)
+            self.require_local_recording(who, mid)
         # Claim the exact card after slow synthesis. Two tabs cannot both claim it.
         with self.store.scope(who) as r:
             meeting, cfg, settings, card = self.card(r, mid, data.token, {'ready'})

@@ -70,7 +70,11 @@ async def test_chat_once_and_independent_scoped_speech(client, app, monkeypatch)
     monkeypatch.setattr(assistant_voice, 'factory', lambda *_: object())
     monkeypatch.setattr(assistant_voice, 'synthesize', synthesize)
     card = view(client, offline)['opening']
+    assert card['summary_sources'] == [{k: m[k] for k in ('id', 'title', 'created_at')}]
+    assert not card['room_audio_ready']
+    assert act(client, offline, 'speak', card, sections=['questions']).status_code == 409
     assert said == [] and card['text'] == draft['text']
+    app.state.meeting_bots.captures.add(offline['id'])
     result = act(client, offline, 'speak', card, sections=['questions']).json()
     assert result['audio'] == 'test-audio'
     assert said == ['Open questions\n• Who will monitor the rollout?']
@@ -91,6 +95,11 @@ async def test_chat_once_and_independent_scoped_speech(client, app, monkeypatch)
     assert agent.manager.client.chats == [(draft['text'], None)]
     assert agent.queue.empty()
     card = view(client, online)['opening']
+    assert card['room_audio_ready']
+    agent.prefs['voice_enabled'] = False
+    assert not view(client, online)['opening']['room_audio_ready']
+    assert act(client, online, 'speak', card, delivery='meeting').status_code == 409
+    agent.prefs['voice_enabled'] = True
     assert card['voice_sections'] == []
     assert act(client, online, 'speak', card, sections=['actions'], delivery='meeting').is_success
     event = agent.queue.get_nowait()
@@ -155,7 +164,7 @@ def test_existing_series_preview_and_reviewed_selection(client, app):
     u = next(u for u in detail['utterances'] if 'monitor' in u['content'])
     assert client.patch(path(m)+'/utterances/'+u['id'], json={'speaker':'Alice','content':'A different discussion.'}).is_success
     card = view(client, target)['opening']
-    assert [s['key'] for s in card['sections']] == ['actions']
+    assert [s['key'] for s in card['sections']] == ['actions'] and card['summary_sources'] == []
     assert 'monitor' not in card['text']
     assert not client.post('/api/meetings', json=dict(title='Stale', source_meeting_ids=[m['id']],
         preview_id=draft['preview_id'])).is_success

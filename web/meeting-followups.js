@@ -1,4 +1,4 @@
-import {recapContent, sectionChoices} from './recap-content.js?v=opening-room-2';
+import {recapContent, sectionChoices} from './recap-content.js?v=recap-layout-1';
 import {serverAudioURL} from './server-audio.js?v=1';
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -21,9 +21,27 @@ function reviewHTML(items,knowledge,processing){
     ${count&&project&&!processing?`<button class="btn primary" data-action="share">Confirm &amp; share ${count===1?'draft':`${count} drafts`}</button>`:''}</details>`;
 }
 
-function openingHTML(card,playing,online,busy,chosen){
+const sourceDate = new Intl.DateTimeFormat('en', {month:'short', day:'numeric', year:'numeric'});
+const playLabel = target => target === 'meeting' ? 'Read to meeting' : 'Play on this device';
+
+function sourceLinks(card) {
+  const sources = new Map();
+  for (const m of card.summary_sources || []) sources.set(m.id, m);
+  for (const i of card.items) sources.set(i.meeting_id, {id:i.meeting_id, title:i.meeting_title, created_at:i.source_time});
+  const links = [...sources.values()].sort((a,b)=>b.created_at-a.created_at).map(m=>
+    `<a href="#meetings/${encodeURIComponent(m.id)}">${esc(m.title)} · ${sourceDate.format(m.created_at*1000)}</a>`);
+  if (!links.length) return '';
+  if (links.length === 1) return `<p class="recap-origins">From ${links[0]}</p>`;
+  return `<details data-origins class="recap-origins"><summary>From ${links.length} previous meetings</summary><ul>${links.map(link=>`<li>${link}</li>`).join('')}</ul></details>`;
+}
+
+function openingHTML(card,playing,target,busy){
+  const queued = card.mode === 'queued';
+  let playback = '';
+  if (playing) playback = '<button class="btn" data-action="stop">Stop playback</button>';
+  else if (queued) playback = `<span role="status">Recap playback in progress</span>${target==='meeting'?'<button class="btn" data-action="stop-room">Stop playback</button>':''}`;
+  else if (target) playback = `<button class="btn" data-action="speak"${card.sections?.length>1?' aria-haspopup="dialog"':''}>${busy==='speak'?'Preparing audio…':playLabel(target)}</button>`;
   if (card.sections) {
-    const queued = card.mode === 'queued';
     const actions = line => {
       if (!line.item_id) return '';
       const item = card.items.find(i => i.id === line.item_id);
@@ -37,56 +55,49 @@ function openingHTML(card,playing,online,busy,chosen){
     const chat = card.delivery.chat;
     const status = chat === 'submitted' ? 'Posted to meeting chat.' : ['sending','uncertain'].includes(chat)
       ? 'Meeting chat delivery is unconfirmed.' : chat === 'skipped' ? 'Meeting chat was turned off.'
-      : 'Echooo will post this recap when it joins the meeting.';
-    return `<div class="meeting-section-heading"><h2>Opening recap</h2></div>${recapContent(card.sections, actions)}${fullList}
-      <p class="muted recap-delivery" role="status">${status}</p>
-      <details data-read-parts><summary>Sections to read aloud</summary>
-      <fieldset class="recap-read-parts" aria-label="Sections to read aloud">${sectionChoices(card.sections, chosen)}</fieldset></details>
-      <div class="actions">${playing ? '<button class="btn" data-action="stop">Stop playback</button>'
-        : queued ? `<span role="status">Recap playback in progress</span>${online?'<button class="btn" data-action="stop-room">Stop playback</button>':''}`
-        : `<button class="btn primary" data-action="speak">${busy === 'speak' ? 'Preparing audio…' : online ? 'Read to meeting' : 'Read aloud'}</button>`}
-      </div>`;
+      : 'Echooo will share this recap in chat when it joins.';
+    const sections = card.sections.map(s=>s.key==='summary'
+      ? {...s,title:card.summary_sources?.length>1?'Summary of previous meetings':'Previous meeting summary'} : s);
+    return `<details data-opening open><summary><h2>Opening recap</h2></summary>
+      ${sourceLinks(card)}${recapContent(sections, actions)}${fullList}
+      <p class="muted recap-delivery" role="status"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15a2 2 0 0 1-2 2H9l-5 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/></svg>${status}</p>
+      ${playback?`<div class="actions">${playback}</div>`:''}</details>`;
   }
-  const suggested=card.mode==='suggested',queued=card.mode==='queued';
+  const suggested=card.mode==='suggested';
   return `<div class="meeting-section-heading"><h2>${suggested?'Suggested follow-ups':'Opening recap'}</h2></div>
     <ul>${card.items.map(i=>`<li><p>${esc(i.statement)}</p><small>${meta(i)}${meta(i)?' · ':''}<a href="#meetings/${encodeURIComponent(i.meeting_id)}">${esc(i.meeting_title)}</a></small>
     ${!suggested&&!queued&&!playing?`<button class="meeting-text-button" data-action="close" data-id="${esc(i.id)}">${closeLabel(i)}</button>`:''}</li>`).join('')}</ul>
-    <div class="actions">${playing?'<button class="btn" data-action="stop">Stop playback</button>':queued?'<span role="status">Recap playback in progress</span>':
-      `<button class="btn primary" data-action="${suggested?'include':'speak'}">${suggested?'Choose follow-ups':busy==='speak'?'Preparing audio…':online?'Read to meeting':'Read aloud'}</button><button class="btn" data-action="skip">Skip</button>`}</div>`;
+    <div class="actions">${suggested?'<button class="btn" data-action="include">Choose follow-ups</button>':playback}
+      ${!playing&&!queued?'<button class="btn" data-action="skip">Skip</button>':''}</div>`;
 }
 
-export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,botActive,guardLocal}){
+export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,localRecording,guardLocal}){
   let meeting,lastHTML,busy=false,disposed=false,playback=null,generation=0;
-  let chosen = null;
+  const destination = () => meeting?.followups?.opening?.room_audio_ready ? 'meeting' : localRecording() ? 'browser' : null;
   function render(next){
     meeting=next;
     const {opening,items=[]}=next.followups||{};
-    if(playback&&(!opening||![playback.token,playback.previous].includes(opening.token)||botActive()))stop();
+    if(playback&&(!opening||![playback.token,playback.previous].includes(opening.token)||destination()!=='browser'))stop();
     const progress=next.finding_progress;
     const processing=progress?.updating_recordings?.length>0||progress?.pending>0&&progress.phase!=='unavailable';
-    const keys=opening?.sections?.map(s=>s.key) || [];
-    if(keys.length && chosen===null)chosen=new Set(keys);
-    const selected=keys.filter(key=>chosen?.has(key));
-    let html=opening?openingHTML(opening,!!playback,botActive(),busy,selected):'';
+    let html=opening?openingHTML(opening,!!playback,destination(),busy):'';
     if(next.status==='ended'){
       if(items.length)html=reviewHTML(items,next.knowledge,processing);
       else if(processing)html=`<p role="status">${progress.phase==='error'?'Follow-up extraction needs attention in Review.':'Preparing follow-up drafts…'}</p>`;
     }
     if(html!==lastHTML){
-      const expanded=root.querySelector('[data-list]')?.open, partsOpen=root.querySelector('[data-read-parts]')?.open;
+      const details = ['[data-opening]','[data-list]','[data-origins]','[data-extra]'].map(selector=>
+        [selector,root.querySelector(selector)?.open]);
       root.innerHTML=html;lastHTML=html;
-      if(expanded&&root.querySelector('[data-list]'))root.querySelector('[data-list]').open=true;
-      if(partsOpen&&root.querySelector('[data-read-parts]'))root.querySelector('[data-read-parts]').open=true;
+      for (const [selector,open] of details) {
+        const section = root.querySelector(selector);
+        if (section && open!==undefined) section.open=open;
+      }
     }
     root.hidden=!html;
     root.setAttribute('aria-busy',String(Boolean(busy)));
-    root.querySelectorAll('button').forEach(b=>{b.disabled=Boolean(busy)||Boolean(keys.length && b.dataset.action==='speak' && !selected.length);});
+    root.querySelectorAll('button').forEach(b=>{b.disabled=Boolean(busy);});
   }
-  root.onchange=({target})=>{
-    if(!target.closest('[data-read-parts]'))return;
-    target.checked?chosen.add(target.value):chosen.delete(target.value);
-    render(meeting); root.querySelector(`[data-read-parts] input[value="${target.value}"]`)?.focus();
-  };
   function stop(outcome='cancel'){
     generation++;
     if(!playback)return;
@@ -99,12 +110,13 @@ export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,bot
   const review=(action,items,edits={})=>api(`${base}/followups`,'POST',{action,items:items.map(ref),...edits});
   const act=(action,token,extra={})=>api(`${base}/opening`,'POST',{action,token,...extra});
 
-  async function speak(card){
+  async function speak(card,target,sections){
+    if(disposed || !target || target!==destination() || meeting.followups.opening?.token!==card.token)
+      throw new Error('Meeting audio or the recap changed. Open the recap and try again.');
     const run=++generation;
-    const result=await act('speak',card.token,{delivery:botActive()?'meeting':'browser',
-      ...(card.sections ? {sections:card.sections.filter(s=>chosen.has(s.key)).map(s=>s.key)} : {})});
+    const result=await act('speak',card.token,{delivery:target, ...(sections ? {sections} : {})});
     if(!result.audio)return;
-    if(disposed||run!==generation){await act('cancel',result.token);return;}
+    if(disposed||run!==generation||destination()!==target){await act('cancel',result.token);return;}
     const url=serverAudioURL(result.audio),audio=new Audio(url);
     playback={audio,url,token:result.token,previous:card.token};
     audio.onended=async()=>{
@@ -142,16 +154,29 @@ export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,bot
       },'Add to opening recap');
       return;
     }
+    const target=destination();
+    if(action==='speak' && opening.sections?.length>1 && target){
+      const keys=opening.sections.map(s=>s.key);
+      const modal=openDialog('Sections to read aloud',sectionChoices(opening.sections,keys),async fd=>{
+        const sections=fd.getAll('section');
+        if(!sections.length)throw new Error('Choose at least one section.');
+        await speak(opening,target,sections);
+        if(!disposed)await refresh();
+      },playLabel(target),{focusSelector:'input[type=checkbox]'});
+      const update=()=>{modal.querySelector('[type=submit]').disabled=!modal.querySelector('input:checked');};
+      modal.querySelector('form').onchange=update;
+      return;
+    }
     busy=action;render(meeting);
     try{
       if(action==='share')await review('share',items.filter(i=>i.status==='draft'));
       else if(action==='skip')await act('skip',opening.token);
-      else if(action==='speak')await speak(opening);
+      else if(action==='speak')await speak(opening,target,opening.sections?.map(s=>s.key));
       else if(action==='stop')await stop();
       else if(action==='stop-room')await api(`${base}/bot/stop`,'POST');
       else await review(action,[item]);
     }catch(e){if(!disposed)toast(e.message);}
     finally{if(!disposed){busy=false;render(meeting);await refresh().catch(e=>toast(e.message));}}
   };
-  return {render,stop,dispose(){disposed=true;stop();root.onclick=null;root.onchange=null;}};
+  return {render,stop,dispose(){disposed=true;stop();root.onclick=null;}};
 }
