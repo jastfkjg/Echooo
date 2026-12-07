@@ -300,3 +300,39 @@ def test_new_match_after_draft_requires_another_review(app,client,jira):
     result=client.post(path+'/decide',json={'revision':draft['revision'],'decision':'approve'})
     assert result.status_code==409 and 'matches' in result.json()['detail']
     assert not jira.writes
+
+
+@pytest.mark.parametrize('decision', ['create', 'keep'])
+def test_review_action_from_transcript_or_summary(app, client, jira, other, decision):
+    connect(client)
+    project = domain(client, 'Delivery')
+    client.put('/api/jira/projects/'+project, json={'site_id':'site', 'project_id':'100', 'type_id':'1'}).raise_for_status()
+    meeting = create(client, 'Launch handoff', project)
+    add_item(client, app, meeting, 'Maya will prepare the launch checklist.', kind='action_item', owner='Maya')
+    base = '/api/meetings/' + meeting['id']
+    inbox = base + '/action-inbox'
+    item, = client.get(inbox).json()
+    assert item['status'] == 'provisional'
+    assert client.get('/api/jira/action-inbox').json()[meeting['id']]['pending'] == 1
+    assert meeting['id'] not in other.get('/api/jira/action-inbox').json()
+    assert other.get(inbox).status_code == 404
+    first, = client.get(inbox+'/surface').json()
+    assert first['status'] == 'ready'
+    path = inbox+'/'+item['id']
+    draft = client.post(path+'/stage', json={}).json()
+    assert client.post(path+'/stage', json={}).json() == draft
+    assert client.get(inbox).json()[0]['status'] == 'provisional'
+    assert not jira.writes
+    approval = {'revision':draft['revision'], 'decision':decision}
+    assert client.post(path+'/confirm', json={**approval, 'revision':draft['revision']+1}).status_code == 409
+    assert not jira.writes
+    reply = client.post(path+'/confirm', json=approval)
+    reply.raise_for_status()
+    result, = client.get(inbox+'/surface').json()
+    assert result['status'] == ('applied' if decision == 'create' else 'skipped')
+    if decision == 'create':
+        assert result['ticket']['key'] == reply.json()['result']['key']
+    assert not client.get(inbox).json()
+    assert client.get(base+'/findings').json()['findings'][0]['status'] == 'approved'
+    assert client.post(path+'/confirm', json=approval).status_code == 409
+    assert len(jira.writes) == (1 if decision == 'create' else 0)

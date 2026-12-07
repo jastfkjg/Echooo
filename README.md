@@ -32,8 +32,8 @@ The workspace opens on **Meetings**. **Project knowledge** is collapsed in the
 sidebar; general conversations are available under **Settings → Advanced**.
 
 1. **Record:** Open **Meetings → New meeting** and start **Microphone only**. For a remote meeting, choose **Tab + microphone** and enable **Share tab audio**.
-2. **Inspect:** Discuss a decision, an assigned action, and an unresolved detail. Check the live transcript and source passages in **Review**.
-3. **Approve:** Edit, approve, and reject findings. Check the confirmed record in **Summary & notes**.
+2. **Inspect:** Discuss a decision, an assigned action, and an unresolved detail. Check the live transcript and open the source passages for each finding.
+3. **Approve:** Edit, approve, and reject findings. Check the confirmed record in **Summary**.
 4. **Speak and verify:** If **Suggested questions** finds a material gap, review it and choose **Play locally**. Stop recording, reload, and check the saved transcript and reviews.
 
 Suggestions depend on the discussion and may not appear for a resolved issue. Online bot speech also needs Attendee and server TTS.
@@ -73,7 +73,7 @@ The model proposes findings; the host approves the record and proactive speech s
 
 ## Jira Cloud
 
-Connect a Jira project in **Connections**, approve action items and review Jira drafts in **Meeting → Review**, then open linked tickets in **Summary**. See [Jira setup and user workflow](docs/JIRA.md).
+Connect a Jira project in **Connections**, open an action item in **Transcript** or **Summary**, then confirm its Jira draft and open the ticket on the same item. See [Jira setup and user workflow](docs/JIRA.md).
 
 ## Run locally
 

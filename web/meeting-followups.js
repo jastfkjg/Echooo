@@ -5,45 +5,6 @@ const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;
 const ref=i=>({id:i.id,token:i.token});
 const meta=i=>[i.owner,i.deadline&&`Original deadline: ${i.deadline}`].filter(Boolean).map(esc).join(' · ');
 const closeLabel=i=>i.kind==='unresolved_question'?'Mark resolved':'Mark done';
-const evidence=i=>`<details><summary>Source</summary>${i.evidence.map(e=>`<blockquote>${esc(e.quote)} <small>— ${esc(e.speaker)}</small></blockquote>`).join('')}</details>`;
-
-function followupRow(item, allDrafts) {
-  const action = (name, label) => `<button type="button" class="meeting-text-button" data-action="${name}" data-id="${esc(item.id)}">${label}</button>`;
-  const kind = item.kind === 'unresolved_question' ? 'Question' : 'Action item';
-  const status = item.status === 'open' ? 'Shared' : item.status === 'closed' ? 'Closed' : 'Draft';
-  const quotes = (item.evidence || []).filter(e => e.quote);
-  const verbatim = quotes.length === 1 && quotes[0].quote.trim() === item.statement.trim();
-  return `<details class="followup-row" data-followup-id="${esc(item.id)}" name="meeting-followup-details">
-    <summary>
-      <span class="followup-type">${kind}${allDrafts ? '' : `<span class="followup-state">${status}</span>`}</span>
-      <strong class="followup-statement">${esc(item.statement)}</strong>
-      ${item.owner || item.deadline ? `<span class="followup-meta">${item.owner ? `<span>Owner <b>${esc(item.owner)}</b></span>` : ''}
-        ${item.deadline ? `<span>Original deadline <b>${esc(item.deadline)}</b></span>` : ''}</span>` : ''}
-    </summary>
-    <div class="followup-detail">
-      ${verbatim ? `<p class="followup-attribution">Quoted directly from <strong>${esc(quotes[0].speaker || 'the transcript')}</strong></p>` :
-        `<div class="followup-excerpts"><h3>Meeting excerpt${quotes.length > 1 ? 's' : ''}</h3>
-        ${quotes.length ? quotes.map(e => `<figure><blockquote>${esc(e.quote)}</blockquote>${e.speaker ? `<figcaption>${esc(e.speaker)}</figcaption>` : ''}</figure>`).join('') : '<p>No excerpt available.</p>'}</div>`}
-      <div class="followup-actions">${item.status === 'closed' ? action('reopen', 'Reopen') : action('edit', 'Edit follow-up')}
-        ${item.status === 'open' ? action('close', closeLabel(item)) : ''}${action('remove', 'Remove')}</div>
-    </div></details>`;
-}
-
-function reviewHTML(items, knowledge, processing) {
-  const draftCount = items.filter(i => i.status === 'draft').length;
-  const drafts = draftCount === 1 ? '1 draft' : `${draftCount} drafts`;
-  const countLabel = draftCount ? drafts : `${items.length} ${items.length === 1 ? 'item' : 'items'}`;
-  const project = knowledge?.project_id;
-  const canShare = project && !processing;
-  const guidance = processing ? 'Drafts will be ready when the transcript finishes processing.' :
-    project ? 'Share these drafts with future meetings in this project.' :
-    knowledge?.project_locked ? 'These drafts are saved in this meeting only.' : 'Choose a project to share these drafts.';
-  return `<details data-list><summary class="followup-heading"><span>Meeting follow-ups</span><span class="followup-count">${countLabel}</span></summary>
-    <div class="followup-list">${items.map(item => followupRow(item, draftCount === items.length)).join('')}</div>
-    ${draftCount ? `<footer class="followup-share"><span>${guidance}</span>
-      ${canShare ? `<button type="button" class="btn primary" data-action="share">Confirm &amp; share ${draftCount === 1 ? 'draft' : drafts}</button>` : ''}</footer>` : ''}
-  </details>`;
-}
 
 const sourceDate = new Intl.DateTimeFormat('en', {month:'short', day:'numeric', year:'numeric'});
 const playLabel = target => target === 'meeting' ? 'Read to meeting' : 'Play on this device';
@@ -100,24 +61,13 @@ export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,loc
   const destination = () => meeting?.followups?.opening?.room_audio_ready ? 'meeting' : localRecording() ? 'browser' : null;
   function render(next){
     meeting=next;
-    const {opening,items=[]}=next.followups||{};
+    const {opening}=next.followups||{};
     if(playback&&(!opening||![playback.token,playback.previous].includes(opening.token)||destination()!=='browser'))stop();
-    const progress=next.finding_progress;
-    const processing=progress?.updating_recordings?.length>0||progress?.pending>0&&progress.phase!=='unavailable';
-    let html=opening?openingHTML(opening,!!playback,destination(),busy):'';
-    if(next.status==='ended'){
-      if(items.length)html=reviewHTML(items,next.knowledge,processing);
-      else if(processing)html=`<p role="status">${progress.phase==='error'?'Follow-up extraction needs attention in Review.':'Preparing follow-up drafts…'}</p>`;
-    }
+    const html=next.status!=='ended' && opening ? openingHTML(opening,!!playback,destination(),busy) : '';
     if(html!==lastHTML){
-      const details = ['[data-opening]','[data-list]','[data-origins]','[data-extra]'].map(selector=>
+      const details = ['[data-opening]','[data-origins]','[data-extra]'].map(selector=>
         [selector,root.querySelector(selector)?.open]);
-      const expandedId = root.querySelector('.followup-row[open]')?.dataset.followupId;
       root.innerHTML=html;lastHTML=html;
-      if (expandedId) {
-        const row = root.querySelector('[data-followup-id="' + CSS.escape(expandedId) + '"]');
-        if (row) row.open = true;
-      }
       for (const [selector,open] of details) {
         const section = root.querySelector(selector);
         if (section && open!==undefined) section.open=open;
@@ -165,16 +115,9 @@ export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,loc
   root.onclick=async event=>{
     const button=event.target.closest('[data-action]');
     if(!button||busy||disposed)return;
-    const {action,id}=button.dataset,{opening,items}=meeting.followups;
-    const item=(button.closest('[data-list]')?items:opening?.items||items).find(i=>i.id===id);
-    if(action==='edit'){
-      openDialog('Edit follow-up',`<div class="form-field"><label for="followup-text">Follow-up</label>
-        <textarea id="followup-text" name="statement" required maxlength="1000">${esc(item.statement)}</textarea></div>`+
-        (item.kind==='action_item'?field('owner','Owner (optional)',item.owner||'','text','maxlength="200"')+
-          field('deadline','Original deadline (optional)',item.deadline||'','text','maxlength="200"'):'')+evidence(item),
-        async fd=>{await review('edit',[item],Object.fromEntries(fd));await refresh();},'Save draft');
-      return;
-    }
+    const {action,id}=button.dataset,opening=meeting.followups?.opening;
+    if(!opening)return;
+    const item=opening.items.find(i=>i.id===id);
     if(action==='include'){
       openDialog('Choose follow-ups',opening.items.map(i=>`<label class="project-choice"><input type="checkbox" name="item" value="${esc(i.id)}" checked>${esc(i.statement)}</label>`).join(''),async fd=>{
         const ids=fd.getAll('item');
@@ -198,8 +141,7 @@ export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,loc
     }
     busy=action;render(meeting);
     try{
-      if(action==='share')await review('share',items.filter(i=>i.status==='draft'));
-      else if(action==='skip')await act('skip',opening.token);
+      if(action==='skip')await act('skip',opening.token);
       else if(action==='speak')await speak(opening,target,opening.sections?.map(s=>s.key));
       else if(action==='stop')await stop();
       else if(action==='stop-room')await api(`${base}/bot/stop`,'POST');

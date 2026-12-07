@@ -20,7 +20,7 @@ export function evidenceTimeRange(start,end){
   const precise=ms=>`${time(ms)}.${String(Math.floor(ms%1000)).padStart(3,'0')}`;
   return Math.floor(start/1000)===Math.floor(end/1000)?`${precise(start)}–${precise(end)}`:`${time(start)}–${time(end)}`;
 }
-const evidenceHTML=(items,fid,aliases={})=>{
+export const evidenceHTML=(items,fid,aliases={})=>{
   const recordings=[...new Set(items.map(e=>e.recording_id).filter(Boolean))];
   const seen=new Set();
   const unique=items.filter(e=>{const key=JSON.stringify([e.recording_id,e.utterance_id,e.quote]);if(seen.has(key))return false;seen.add(key);return true;});
@@ -106,7 +106,7 @@ export function nextReviewRecording(items,recordingId){
 
 export function approvedRecordHTML(record, recordingId) {
   const groups=[['Decisions',record.decisions||[]],['Action items',record.action_items||[]],['Open questions',record.unresolved_questions||[]],['Contradictions',record.contradictions||[]],['Risks',record.risks||[]],['Answered questions',record.answered_questions||[]]].map(([label,items])=>[label,findingsForRecording(items,recordingId)]);
-  if(!groups.some(([,items])=>items.length))return recordingId===undefined?'<p class="muted">No approved findings yet. Approve items in Review.</p>':'';
+  if(!groups.some(([,items])=>items.length))return recordingId===undefined?'<p class="muted">No approved findings yet.</p>':'';
   return `<h2>Confirmed results</h2>${groups.filter(([,items])=>items.length).map(([title,items])=>`<section class="record-group">${title==='Answered questions'?`<details class="answered-questions" data-record-evidence="answered-questions"><summary>Answered questions · ${items.length}</summary>`:`<h3>${title}</h3>`}<ol>${items.map(f=>`<li data-confirmed-finding="${esc(f.id)}" tabindex="-1">${findingContentHTML(f,'record-statement')}${answerHTML(f,true)}${metadataHTML(f)}<details class="finding-details" data-record-evidence="${esc(f.id)}"><summary>Source</summary>${f.status==='edited'?'<p class="record-edit-label">Edited &amp; approved</p>':''}${evidenceHTML(f.evidence,f.id,f.details?.speaker_names)}</details></li>`).join('')}</ol>${title==='Answered questions'?'</details>':''}</section>`).join('')}`;
 }
 

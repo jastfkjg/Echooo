@@ -36,12 +36,13 @@ def current_binding(r, mid):
     return display_binding(one(r, db.jira_projects, db.jira_projects.c.domain_id == knowledge['project_id'])) if knowledge else None
 
 
-def source(r, mid, fid):
+def source(r, mid, fid, *, include_provisional=False):
     items = r.list(db.meeting_findings, db.meeting_findings.c.meeting_id == mid)
     finding = need(next((item for item in items if item['id'] == fid), None), 'Meeting action')
     superseded = any(f['details'].get('supersedes') == fid and f['status'] != 'rejected' for f in items)
     passages = {e['utterance_id']: r.get(db.utterances, e['utterance_id']) for e in finding['evidence']}
-    if (finding['kind'] != 'action_item' or finding['status'] not in {'approved', 'edited'}
+    allowed = {'approved', 'edited', 'provisional'} if include_provisional else {'approved', 'edited'}
+    if (finding['kind'] != 'action_item' or finding['status'] not in allowed
             or superseded or not passages or not all(passages.values()) or not evidence_current(finding, passages)):
         raise Problem('Review the current action and its evidence before preparing a Jira change.', 409)
     return finding
@@ -131,10 +132,10 @@ class JiraChanges:
                 pass
         return 'choose', 'Review the possible matches before choosing a Jira issue.'
 
-    async def prepare(self, who, mid, fid, data):
+    async def prepare(self, who, mid, fid, data, *, include_provisional=False):
         with self.store.scope(who) as r:
             b = need(current_binding(r, mid), 'Jira project binding')
-            f = source(r, mid, fid)
+            f = source(r, mid, fid, include_provisional=include_provisional)
             old = change_for(r, fid)
             if (old and old['status'] in FINAL) or data.revision != (old['revision'] if old else 0):
                 raise Problem('This proposal changed. Refresh the meeting.', 409)
@@ -200,7 +201,7 @@ class JiraChanges:
             unsupported=unsupported)
         with self.store.scope(who) as r:
             current = need(current_binding(r, mid), 'Jira project binding')
-            if current['id'] != b['id'] or source(r, mid, fid)['revision'] != f['revision']:
+            if current['id'] != b['id'] or source(r, mid, fid, include_provisional=include_provisional)['revision'] != f['revision']:
                 raise Problem('The project or meeting action changed. Prepare the draft again.', 409)
             values = dict(binding=b['id'], site_id=b['site_id'], status='draft', draft=draft, result={})
             row = advance(r, old, **values) if old else r.add(db.jira_changes, meeting_id=mid,

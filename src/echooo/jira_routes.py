@@ -8,6 +8,7 @@ from sqlalchemy import delete, select
 
 from echooo import database as db
 from echooo.config import ROOT
+from echooo.action_inbox import install_action_inbox
 from echooo.contracts import Input
 from echooo.jira_changes import JiraChanges, Prepare, current_binding, public_change
 from echooo.jira_cloud import JiraCloud, display_binding, issue_type_name, one, segment
@@ -172,3 +173,5 @@ def install_jira(app, store, settings, owner, ai):
     @app.post(base + '/{fid}/verify')
     async def verify(request: Request, mid: str, fid: str, data: Verify):
         return await changes.reconcile(owner(request), mid, fid, data.key)
+
+    install_action_inbox(app, store, owner, changes)

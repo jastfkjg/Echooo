@@ -100,8 +100,8 @@ export function interventionHTML(p, reviews=[], ended=false, {local=false, speec
 }
 
 export function mountInterventions(root,{api,base,refresh,showSource,openFinding=()=>{},bindMenus=()=>{},getLocalRecording=()=>null,onLocalSpeech=async()=>{}}){
-  let snapshot, busy=false,disposed=false,localError='',refreshError='',editing=null,expanded=false;
-  root.innerHTML='<div class="meeting-section-heading"><h2><button class="meeting-suggestions-toggle" data-toggle-suggestions aria-expanded="false" aria-controls="meeting-suggestions-content"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>Suggested questions <span data-suggestion-count>0</span><span data-tracked-gap-count hidden></span></button></h2><button class="meeting-icon-button" data-check-suggestions aria-label="Check for suggested questions" title="Check for suggested questions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.36-6.36L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.36 6.36L3 16M8 16H3v5"/></svg></button></div><p data-intervention-status role="status" aria-live="polite" hidden></p><p data-intervention-error role="alert"></p><p id="suggestion-speech-requirement" data-speech-requirement hidden></p><div id="meeting-suggestions-content" data-intervention-list hidden></div>';
+  let snapshot, busy=false,disposed=false,localError='',refreshError='',editing=null,expanded=false,seenPending=false;
+  root.innerHTML='<div class="meeting-section-heading"><h2><button class="meeting-suggestions-toggle" data-toggle-suggestions aria-expanded="false" aria-controls="meeting-suggestions-content"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>Suggested questions <span data-suggestion-count>0</span><span data-tracked-gap-count hidden></span></button></h2><button class="meeting-icon-button" data-check-suggestions aria-label="Check for suggested questions" title="Check for suggested questions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.36-6.36L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.36 6.36L3 16M8 16H3v5"/></svg></button></div><p data-intervention-status role="status" aria-live="polite" hidden></p><p data-intervention-error role="alert"></p><div id="meeting-suggestions-content" data-intervention-list hidden></div><p id="suggestion-speech-requirement" data-speech-requirement hidden></p>';
   const status=root.querySelector('[data-intervention-status]'),error=root.querySelector('[data-intervention-error]'),requirement=root.querySelector('[data-speech-requirement]'),list=root.querySelector('[data-intervention-list]');
   const localSpeech=new LocalQuestionSpeech({api,base,
     changed:()=>{if(!disposed)refresh().catch(()=>{});},error:message=>{localError=message;if(!disposed)error.textContent=message;}});
@@ -141,6 +141,7 @@ export function mountInterventions(root,{api,base,refresh,showSource,openFinding
     root.querySelector('[data-check-suggestions]').disabled=busy||ended||progress.phase==='checking'||!progress.available;
     if(editing&&!items.some(p=>p.id===editing.id&&p.revision===editing.revision&&['proposed','deferred','failed','cancelled'].includes(p.status))){editing=null;error.textContent='This suggestion changed. Review the latest question.';}
     const queue=suggestionQueue(items,editing?.id);
+    if(!seenPending && queue.visible.length && !ended){expanded=true;seenPending=true;}
     const reason=speechRequirement(value,getLocalRecording(),localSpeech.available);
     requirement.textContent=reason;
     requirement.hidden=!expanded||!reason||ended||!items.some(p=>['proposed','deferred','failed','cancelled'].includes(p.status));
@@ -168,7 +169,7 @@ export function mountInterventions(root,{api,base,refresh,showSource,openFinding
   root.oninput=event=>{if(event.target.matches('[data-question-draft]')&&editing)editing.text=event.target.value;};
   root.onclick=async event=>{
     const button=event.target.closest('button');if(!button||button.disabled||!snapshot)return;
-    if(button.hasAttribute('data-toggle-suggestions')){expanded=!expanded;render(snapshot);return;}
+    if(button.hasAttribute('data-toggle-suggestions')){expanded=!expanded;seenPending=true;render(snapshot);return;}
     const p=snapshot.interventions?.find(p=>p.id===button.closest('[data-intervention]')?.dataset.intervention);
     if(busy){
       if(button.dataset.proposalAction==='cancel'&&p){

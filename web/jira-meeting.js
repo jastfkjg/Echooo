@@ -172,13 +172,13 @@ export function mountMeetingJira({root, progress, api, base, openDialog, field, 
       if(version!==generation || !root.isConnected) return;
       state=next;error='';draw();onBindingChange();
       if(panel==='summary') readProgress();
-      if(panel==='review') autoPrepare();
+      if(panel==='item') autoPrepare();
     } catch(e) {
       if(version===generation) {error=e.message;draw();}
     }
   }
   async function autoPrepare() {
-    if(busyId || !state?.binding || panel!=='review') return;
+    if(busyId || !state?.binding || panel!=='item') return;
     const scope=getRecording();
     const f=candidates().find(item=>eligible(item)&&!rowFor(item.id)&&!attempted.has(item.id)
       && (scope===undefined||item.evidence.some(e=>(e.recording_id||'notes')===scope)));
@@ -234,16 +234,16 @@ export function mountMeetingJira({root, progress, api, base, openDialog, field, 
   load();
   let signature='', projectId=getMeeting().knowledge?.project_id;
   function focusDraft(fid) {
-    if(panel!=='review' || !state?.binding || !eligible(find(fid)||{})) return false;
+    if(panel!=='item' || !state?.binding || !eligible(find(fid)||{})) return false;
     const item=root.querySelector('[data-fid="'+CSS.escape(fid)+'"]');
     if(!item) return false;
     item.focus({preventScroll:true});
     item.scrollIntoView({block:'nearest'});
     return true;
   }
-  return {focusDraft, hasBinding:()=>Boolean(state?.binding), open(value){
+  return {focusDraft, reload:load, hasBinding:()=>Boolean(state?.binding), open(value){
     panel=value;
-    if(panel==='review'){draw();autoPrepare();}
+    if(panel==='item'){draw();autoPrepare();}
     if(panel==='summary'){drawSummary();readProgress();}
   }, update(){
     const project=getMeeting().knowledge?.project_id;
