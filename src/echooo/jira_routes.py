@@ -1,7 +1,7 @@
 import time
 from typing import Literal
 
-from fastapi import Request
+from fastapi import Query, Request
 from fastapi.responses import FileResponse
 from pydantic import Field
 from sqlalchemy import delete, select
@@ -35,9 +35,15 @@ class Verify(Input):
     key: str = Field(min_length=1, max_length=100)
 
 
+class Recovery(Input):
+    revision: int = Field(ge=1)
+    action: Literal['check', 'retry', 'keep']
+
+
 def install_jira(app, store, settings, owner, ai):
     cloud = app.state.jira = JiraCloud(store, settings)
     changes = JiraChanges(cloud, ai)
+    app.state.meeting_bots.followups.jira_progress = changes.opening_progress
     # Share provider-verified options between the picker and its save request.
     # A reconnect creates a new account ID and cannot reuse the previous grant's entries.
     catalogs = {}
@@ -162,6 +168,10 @@ def install_jira(app, store, settings, owner, ai):
             receipts = changes.linked_issues(r, mid, binding)
         return await changes.progress(who, binding, receipts)
 
+    @app.get(base + '/opening')
+    async def opening(request: Request, mid: str, offset: int = Query(0, ge=-720, le=840)):
+        return await changes.opening_progress(owner(request), mid, offset)
+
     @app.post(base + '/{fid}/prepare')
     async def prepare(request: Request, mid: str, fid: str, data: Prepare):
         return await changes.prepare(owner(request), mid, fid, data)
@@ -173,5 +183,9 @@ def install_jira(app, store, settings, owner, ai):
     @app.post(base + '/{fid}/verify')
     async def verify(request: Request, mid: str, fid: str, data: Verify):
         return await changes.reconcile(owner(request), mid, fid, data.key)
+
+    @app.post(base + '/{fid}/recover')
+    async def recover(request: Request, mid: str, fid: str, data: Recovery):
+        return await changes.reconcile(owner(request), mid, fid, revision=data.revision, action=data.action)
 
     install_action_inbox(app, store, owner, changes)

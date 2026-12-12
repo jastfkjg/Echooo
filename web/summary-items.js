@@ -2,6 +2,7 @@ import {escapeJira as esc} from './jira-connections.js';
 import {findingContentHTML, findingEditorHTML, findingHistoryHTML, findingSpeakers, editedFindingStatement,
   evidenceHTML, needsReview} from './meeting-findings.js?v=meeting-outcomes-1';
 import {enhanceSelects} from './select.js';
+import {dateLabel,ticketFacts,ticketLink} from './jira-meeting.js';
 
 const sections=[
   ['action_item','Action items'],['decision','Decisions'],['unresolved_question','Questions'],
@@ -17,20 +18,15 @@ const categoryPaths={
 function categoryIcon(kind){
   return `<svg class="category-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${categoryPaths[kind]}"/></svg>`;
 }
-const displayDate=new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});
-function dateLabel(value){
-  const date=/^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(value+'T00:00:00Z');
-  return date && Number.isFinite(date.getTime())?displayDate.format(date):value;
-}
 const btn=(cmd,text,style='summary-text')=>`<button type="button" class="${style}" data-cmd="${cmd}">${text}</button>`;
-const isPending=(f,j)=>needsReview(f)||(!f.superseded&&j?.status==='ready');
+const isPending=(f,j)=>needsReview(f)||(!f.superseded&&['ready','uncertain','sending'].includes(j?.status));
 function held(f,m){
   const phase=m.finding_progress||{};
   return ['processing','queued','retrying'].includes(phase.phase) ||
     (f.evidence||[]).some(e=>phase.updating_recordings?.includes(e.recording_id));
 }
 
-export function mountSummaryItems(root,{api,base,getMeeting,getScope,openDraft,openTools,openSource,refresh}){
+export function mountSummaryItems(root,{api,base,getMeeting,getScope,openDraft,openSource,refresh}){
   let meeting,actions=new Map(),filtered=false,editing=null,busy=false,signature='',disposed=false;
   const groups=root.querySelector('[data-groups]'), filter=root.querySelector('[data-filter]');
   const status=root.querySelector('[role=status]'),error=root.querySelector('[role=alert]');
@@ -52,14 +48,14 @@ export function mountSummaryItems(root,{api,base,getMeeting,getScope,openDraft,o
     const id=esc(f.id),j=actions.get(f.id), d=f.details||{},pending=needsReview(f),ticket=j?.status==='applied' && j.ticket;
     const waiting=held(f,meeting);
     let main='';
-    if(!waiting && !f.superseded && f.status!=='rejected'){
-      if(ticket)main=`<a data-ticket class="btn" href="${esc(ticket.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(ticket.key)} in Jira">Open in Jira ↗</a>`;
-      else if(j?.status==='ready')main=btn('draft','Review Jira draft →','btn result-jira-cta');
-      else if(j?.status==='uncertain'||j?.status==='sending')main=btn('tools','Check delivery','btn');
+    if(ticket)main=ticketLink(ticket);
+    else if(j?.status==='uncertain'||j?.status==='sending')main=btn('draft','Check delivery','btn');
+    else if(!waiting && !f.superseded && f.status!=='rejected'){
+      if(j?.status==='ready')main=btn('draft','Review Jira draft →','btn result-jira-cta');
       else if(pending && !f.evidence_current && f.can_refresh_evidence)main=btn('edit','Check changes','btn');
       else if(pending && f.evidence_current)main=btn(d.resolved && !d.answer?'edit':'confirm',d.resolved?'Confirm answer':f.kind==='unresolved_question'?'Confirm question':'Confirm','btn');
     }
-    const detail=f.kind==='action_item'?[
+    const detail=ticket?ticketFacts(ticket):f.kind==='action_item'?[
       d.owner&&['Owner',d.owner],
       (d.deadline||d.deadline_text)&&['Due',dateLabel(d.deadline||d.deadline_text)],
     ].filter(Boolean):[];
@@ -71,13 +67,13 @@ export function mountSummaryItems(root,{api,base,getMeeting,getScope,openDraft,o
       pending&&!waiting&&(f.evidence_current||f.can_refresh_evidence)?btn('edit','Edit'):'',
       pending&&!waiting&&d.resolved?btn('keep_open','Keep open'):'',
       pending&&!waiting?btn('reject','Dismiss'):'',
-      j&&['approved','edited'].includes(f.status)&&!ticket?btn('tools','Jira options'):'',
+      j?.status==='skipped'&&!waiting?btn('reopen','Review Jira draft'):'',
     ].join('');
     return `<article data-fid="${id}" class="result-row" tabindex="-1">
       <div class="result-line"><div class="result-content">${findingContentHTML(f,'result-title')}
         ${d.resolved && d.answer?`<p class="result-answer"><b>${pending?'Suggested answer':'Answer'}</b> ${esc(d.answer)}</p>`:''}
         ${!allPending||label!=='Needs confirmation'||detail.length?`<div class="result-meta">
-          ${allPending&&label==='Needs confirmation'?'':`<span class="result-state" data-tone="${isPending(f,j)?'pending':'saved'}">${esc(label)}${ticket?' · <b>'+esc(ticket.key)+'</b>':''}</span>`}
+          ${allPending&&label==='Needs confirmation'?'':`<span class="result-state" data-tone="${isPending(f,j)?'pending':'saved'}">${esc(label)}</span>`}
           ${detail.map(([name,value])=>`<span class="result-field">${esc(name)} <strong>${esc(value)}</strong></span>`).join('')}</div>`:''}</div>
       ${!currentEdit && main?`<div class="result-primary">${main}</div>`:''}</div>
       ${currentEdit?`<form data-edit-form class="result-editor">${findingEditorHTML(editing)}
@@ -169,7 +165,7 @@ export function mountSummaryItems(root,{api,base,getMeeting,getScope,openDraft,o
     const cmd=b.dataset.cmd;
     if(b.dataset.findingSource){openSource(f,b.dataset.sourceUtterance||f.evidence[0]?.utterance_id);return;}
     if(cmd==='draft'){openDraft(f.id,b);return;}
-    if(cmd==='tools'){openTools(f.id);return;}
+    if(cmd==='reopen'){openDraft(f.id,b,true);return;}
     if(cmd==='cancel'){
       editing=null;render();
       const row=selectRow(f.id),details=row?.querySelector('.result-details');

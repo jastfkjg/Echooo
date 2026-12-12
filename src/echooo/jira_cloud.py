@@ -19,6 +19,11 @@ SCOPES = 'read:jira-work write:jira-work read:jira-user offline_access'
 ISSUE_FIELDS = 'project,summary,status,assignee,duedate,updated'
 logger = logging.getLogger(__name__)
 
+
+class JiraNotSent(Problem):
+    """The connection failed before Jira could receive the issue write."""
+
+
 # Some Jira templates store localized system names even for English API requests.
 _TYPE_NAMES = {
     '任务': 'Task', '任務': 'Task', '长篇故事': 'Epic', '長篇故事': 'Epic',
@@ -66,7 +71,7 @@ def issue_snapshot(data):
     return dict(id=data['id'], key=data['key'], project=fields['project']['id'],
                 summary=fields['summary'], assignee=person.get('accountId'),
                 person=person.get('displayName'), due=fields.get('duedate'),
-                status=english_label(status.get('name'), category_name), updated=fields.get('updated'))
+                status=english_label(status.get('name'), category_name), category=category, updated=fields.get('updated'))
 
 
 class JiraCloud:
@@ -127,7 +132,9 @@ class JiraCloud:
                     if attempt + 1 == attempts:
                         detail = ('Jira timed out. Try again in a moment.' if isinstance(exc, httpx.TimeoutException)
                                   else 'Jira could not be reached. Try again in a moment.')
-                        raise Problem(detail, 502) from exc
+                        error = JiraNotSent if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout,
+                                                                httpx.PoolTimeout)) else Problem
+                        raise error(detail, 502) from exc
         code = response.status_code
         if not response.is_success:
             messages = {401: 'Reconnect your Jira account.', 403: 'Jira denied access. Check project permissions.',
@@ -219,7 +226,11 @@ class JiraCloud:
                 r.c.execute(update(t).where(*condition, t.c.lease == lease).values(lease=0))
 
     async def api(self, who, binding, method, path, **kwargs):
-        token = await self.token(who, binding['account_id'])
+        try:
+            token = await self.token(who, binding['account_id'])
+        except Problem as exc:
+            # A failed grant refresh cannot have submitted the issue request.
+            raise JiraNotSent(exc.message, exc.status) from exc
         url = API + '/ex/jira/' + segment(binding['site_id']) + '/rest/api/3/' + path
         headers = {'Authorization': 'Bearer ' + token, 'Accept-Language': 'en-US',
                    'X-Force-Accept-Language': 'true'}

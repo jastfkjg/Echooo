@@ -336,3 +336,172 @@ def test_review_action_from_transcript_or_summary(app, client, jira, other, deci
     assert client.get(base+'/findings').json()['findings'][0]['status'] == 'approved'
     assert client.post(path+'/confirm', json=approval).status_code == 409
     assert len(jira.writes) == (1 if decision == 'create' else 0)
+
+
+def pending_action(app, client):
+    connect(client)
+    project = domain(client, 'Delivery')
+    client.put('/api/jira/projects/'+project, json={'site_id':'site','project_id':'100','type_id':'1'}).raise_for_status()
+    m = create(client, 'Weekly review', project)
+    add_item(client, app, m, 'Maya will send the report next Friday.', kind='action_item',
+             owner='Maya', deadline_text='next Friday')
+    base = '/api/meetings/'+m['id']
+    item, = client.get(base+'/action-inbox').json()
+    return base, base+'/action-inbox/'+item['id'], base+'/jira/'+item['id']
+
+
+def existing_ticket(jira):
+    jira.items['7'] = dict(id='7', key='DEL-7', fields=dict(project=jira.project, summary='Send the report',
+        status={'name':'Open'}, updated='v1', assignee=jira.maya, duedate='2026-12-10'))
+
+
+def test_refresh_after_conflict_can_link_without_writing(app, client, jira):
+    base, path, _ = pending_action(app, client)
+    draft = client.post(path+'/stage', json={}).json()
+    existing_ticket(jira)
+    assert client.post(path+'/confirm', json={'revision':draft['revision'],'decision':'create'}).status_code == 409
+    item, = client.get(base+'/action-inbox').json()
+    fresh = client.post(path+'/stage', json={'refresh':True, 'revision':item['change_revision']}).json()
+    assert fresh['draft']['target'] == 'choose'
+    match, = fresh['draft']['matches']
+    assert match['url'] == 'https://atlas.atlassian.net/browse/DEL-7'
+    selected = client.post(path+'/stage', json={'revision':fresh['revision'],'target':match['id']}).json()
+    assert selected['draft']['fields'] == {}
+    for wrong in ('create', 'update'):
+        assert client.post(path+'/confirm', json={'revision':selected['revision'],'decision':wrong}).status_code == 409
+    result = client.post(path+'/confirm', json={'revision':selected['revision'],'decision':'link'}).json()
+    assert result['result']['key'] == 'DEL-7' and result['result']['person'] == 'Maya Rahman'
+    assert not jira.writes and not client.get(base+'/action-inbox').json()
+
+
+def test_inbox_update_requires_explicit_edit_and_returns_jira_values(app, client, jira):
+    base, path, _ = pending_action(app, client)
+    existing_ticket(jira)
+    draft = client.post(path+'/stage', json={'target':'DEL-7'}).json()
+    assert draft['draft']['fields'] == {}
+    edit = client.post(path+'/stage', json={'revision':draft['revision'], 'target':'7',
+        'summary':'Final report', 'due':'2026-12-18'}).json()
+    assert client.post(path+'/confirm', json={'revision':edit['revision'],'decision':'link'}).status_code == 409
+    result = client.post(path+'/confirm', json={'revision':edit['revision'],'decision':'update'}).json()
+    assert jira.writes[0]['fields'] == {'summary':'Final report', 'duedate':'2026-12-18'}
+    ticket = client.get(base+'/action-inbox/surface').json()[0]['ticket']
+    assert ticket == result['result'] and ticket['snapshot']
+    assert (ticket['summary'],ticket['due']) == ('Final report','2026-12-18')
+    assert client.get(base+'/findings').json()['findings'][0]['status'] == 'approved'
+
+
+def test_offline_keep_needs_no_jira_and_can_be_reopened(app, client, jira):
+    base, path, _ = pending_action(app, client)
+    app.state.jira.transport = httpx.MockTransport(lambda req: httpx.Response(503))
+    assert client.post(path+'/stage', json={}).status_code == 502
+    item, = client.get(base+'/action-inbox').json()
+    body = dict(binding=item['binding'], revision=item['change_revision'], source_revision=item['revision'])
+    assert client.post(path+'/keep', json={**body, 'source_revision':2}).status_code == 409
+    assert client.post(path+'/keep', json=body).json()['status'] == 'skipped'
+    assert not client.get(base+'/action-inbox').json()
+    assert client.get(base+'/findings').json()['findings'][0]['status'] == 'approved'
+    assert client.post(path+'/keep', json=body).status_code == 409
+    app.state.jira.transport = httpx.MockTransport(jira)
+    assert client.post(path+'/stage?reopen=true', json={}).json()['status'] == 'draft'
+    assert not jira.writes
+
+
+@pytest.mark.parametrize('edited', [False, True])
+def test_connect_timeout_is_retryable_but_never_replayed(app, client, jira, edited):
+    base, path, _ = pending_action(app, client)
+    values = {'summary':'Edited report', 'assignee':'maya', 'due':'2026-12-18'} if edited else {}
+    staged = client.post(path+'/stage', json=values).json()
+    def offline(req):
+        if req.url.path.endswith('/issue'):
+            raise httpx.ConnectTimeout('not sent')
+        return jira(req)
+    app.state.jira.transport = httpx.MockTransport(offline)
+    assert client.post(path+'/confirm', json={'revision':staged['revision'],'decision':'create'}).status_code == 502
+    item, = client.get(base+'/action-inbox').json()
+    assert item['change_status'] == 'failed' and not jira.writes
+    app.state.jira.transport = httpx.MockTransport(jira)
+    fresh = client.post(path+'/stage',json={'refresh':True,'revision':item['change_revision']}).json()
+    assert not jira.writes and fresh['draft']['fields'] == staged['draft']['fields']
+    result = client.post(path+'/confirm', json={'revision':fresh['revision'],'decision':'create'}).json()
+    assert result['result']['person'] == ('Maya Rahman' if edited else None)
+    assert result['result']['due'] == values.get('due')
+    assert len(jira.writes) == 1
+
+
+def test_retry_edited_ticket_never_applies_edits_to_another_target(app, client, jira):
+    base, path, _ = pending_action(app, client)
+    existing_ticket(jira)
+    staged = client.post(path+'/stage', json={'target':'DEL-7', 'summary':'Updated report', 'due':None}).json()
+    def offline(req):
+        if req.method == 'PUT':
+            raise httpx.ConnectTimeout('not sent')
+        return jira(req)
+    app.state.jira.transport = httpx.MockTransport(offline)
+    assert client.post(path+'/confirm', json={'revision':staged['revision'],'decision':'update'}).status_code == 502
+    item, = client.get(base+'/action-inbox').json()
+    app.state.jira.transport = httpx.MockTransport(jira)
+    fresh = client.post(path+'/stage', json={'refresh':True,'revision':item['change_revision']}).json()
+    assert fresh['draft']['fields'] == {'summary':'Updated report', 'duedate':None}
+    jira.items['8'] = dict(id='8', key='DEL-8', fields={**jira.items['7']['fields'], 'summary':'Other ticket'})
+    other_ticket = client.post(path+'/stage', json={'target':'DEL-8','revision':fresh['revision']}).json()
+    assert other_ticket['draft']['summary'] == 'Other ticket' and other_ticket['draft']['fields'] == {}
+    assert not jira.writes
+
+
+def test_refresh_keeps_title_but_requires_review_if_assignee_lost_access(app, client, jira):
+    _, path, _ = pending_action(app, client)
+    draft = client.post(path+'/stage', json={'summary':'Report for review', 'assignee':'maya'}).json()
+    jira.maya['active'] = False
+    fresh = client.post(path+'/stage', json={'refresh':True, 'revision':draft['revision']}).json()
+    assert fresh['draft']['summary'] == 'Report for review' and fresh['draft']['assignee'] is None
+    assert fresh['draft']['missing'] and not jira.writes
+    assert client.post(path+'/confirm', json={'revision':fresh['revision'],'decision':'create'}).status_code == 409
+    fixed = client.post(path+'/stage', json={'target':'create','assignee':None,'revision':fresh['revision']}).json()
+    assert not fixed['draft']['missing'] and fixed['draft']['summary'] == 'Report for review'
+
+
+def test_readback_failure_preserves_success_and_blocks_duplicate(app, client, jira):
+    base, path, _ = pending_action(app, client)
+    staged = client.post(path+'/stage', json={}).json()
+    def no_readback(req):
+        if req.url.path.endswith('/issue/1'):
+            return httpx.Response(503)
+        return jira(req)
+    app.state.jira.transport = httpx.MockTransport(no_readback)
+    result = client.post(path+'/confirm',json={'revision':staged['revision'],'decision':'create'}).json()
+    assert result['status']=='applied' and result['result']['key']=='DEL-1'
+    assert 'snapshot' not in result['result']
+    assert not client.get(base+'/action-inbox').json()
+    assert client.post(path+'/stage',json={}).status_code == 404
+    assert len(jira.writes) == 1
+
+
+@pytest.mark.parametrize('resolution', ['found', 'late', 'retry', 'keep'])
+def test_uncertain_delivery_stays_visible_and_rechecks_before_resolution(app, client, jira, resolution):
+    base, path, issue_path = pending_action(app, client)
+    draft = client.post(path+'/stage',json={}).json()
+    jira.timeout = True
+    assert client.post(path+'/confirm',json={'revision':draft['revision'],'decision':'create'}).status_code == 502
+    pending, = client.get(base+'/action-inbox').json()
+    revision = pending['delivery']['revision']
+    assert client.get('/api/jira/action-inbox').json()[base.split('/')[-1]]['pending']==1
+    assert client.post(path+'/stage',json={}).status_code == 404
+    recover = issue_path+'/recover'
+    assert client.post(recover,json={'revision':revision,'action':'retry'}).status_code == 409
+    if resolution!='found':
+        hidden = jira.items.pop('1')
+        existing_ticket(jira)
+    checked = client.post(recover,json={'revision':revision,'action':'check'}).json()
+    if resolution=='found':
+        assert checked['status']=='applied' and checked['result']['key']=='DEL-1'
+    else:
+        assert checked['status']=='uncertain' and checked['result']['checked']
+        assert client.post(recover,json={'revision':revision,'action':'retry'}).status_code == 409
+        if resolution=='late':
+            jira.items['1']=hidden
+        answer = client.post(recover,json={'revision':checked['revision'],
+            'action':'keep' if resolution=='keep' else 'retry'}).json()
+        assert answer['status']=={'late':'applied','retry':'failed','keep':'skipped'}[resolution]
+        if resolution=='retry':
+            assert client.post(path+'/stage',json={}).json()['status']=='draft'
+    assert len(jira.writes)==1

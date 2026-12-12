@@ -23,8 +23,28 @@ python3 -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token
 
 ## Review and follow up
 
-Select **Review Jira draft** on an action item. Check the destination, issue type, assignee, date and meeting excerpt. **Confirm & create in Jira** confirms the action and submits the draft. **Keep in Echooo** records it locally. Related Jira matches and missing required fields are shown before confirmation.
+Select **Review Jira draft** on an action item in **Transcript** or **Summary**, or use the review shortcut on **Meetings**. The review panel shows the destination and meeting excerpt.
 
-The action item displays the Jira key and **Open in Jira** after a successful creation. If delivery is uncertain, use **Check delivery** to verify the ticket before retrying. Decisions and questions can also be confirmed in Summary. Expand **Details** to inspect the source, edit the item or read its review history.
+- **Create in Jira** confirms the action and creates a ticket. Review possible matches first. Use **Edit fields** to choose a Jira assignee and a calendar date when a name or relative deadline needs clarification.
+- **Select ticket** previews an existing issue. You can also enter a ticket key. **Link ticket** leaves Jira unchanged. To change the title, assignee or due date, choose **Edit fields**, preview the differences and select **Update in Jira**.
+- **Keep in Echooo** saves the meeting action locally, even when Jira is unavailable. To revisit it, open **Summary → Details → Review Jira draft**.
+
+Select the linked ticket key to open Jira in a new tab. The assignee and due date shown after saving reflect Jira at confirmation time. If Echooo cannot read back the details, the link still works.
+
+## Track progress at the next meeting
+
+Use **Continue meeting** or select previous meetings for the opening recap. In the active meeting, **Jira progress** automatically checks tickets created, linked or updated in those meetings. Only confirmed links in the same Echooo project, Jira site and Jira project qualify. Choosing no previous meetings turns this off. A continuation without an explicit source selection uses earlier meetings in the series.
+
+- Each ticket counts once. Expand the list to compare its current status, assignee and due date with the last confirmed values from the most recent selected meeting that linked it. A missing confirmation snapshot leaves the comparison blank.
+- The host sees overdue work first, followed by work due today. Deadlines use the host device’s local date. Completion follows Jira’s status category. Unknown or inaccessible tickets are listed separately and never counted as overdue.
+- Select a ticket key or source meeting to open it in a new tab. Use the refresh icon to check again. While the meeting page is visible, Echooo checks about every five minutes. These checks never change a Jira ticket or close a meeting action.
+
+The progress panel is private to the host. Echooo keeps it out of the automatic meeting chat recap. When the opening recap offers playback, choose **Read to meeting** or **Play on this device** and select **Jira progress · counts only** to hear the previewed totals and discussion suggestion. Echooo checks the counts again before reading. If they change, review the refreshed totals first.
+
+## Recover a submission
+
+If Jira finds new matches during confirmation, review the refreshed choices. A connection failure before submission lets you refresh the draft or keep the action locally. Refreshing preserves edits for the same new ticket or an unchanged existing ticket. If you switch tickets, review the new ticket's fields before confirming.
+
+If delivery is unconfirmed, the action stays in review. Select **Check delivery** to look for the approved change, or enter a ticket key and choose **Verify key**. Jira search can lag. Only after checking Jira yourself and confirming the change is missing should you choose **Prepare again** or **Keep in Echooo**. Preparing a draft requires a separate confirmation before another write.
 
 See [Atlassian OAuth setup](https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/) and [Jira Cloud issue operations](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/) for provider settings and permissions.

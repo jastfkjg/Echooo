@@ -1,13 +1,13 @@
-import {mountInlineActions} from './inline-actions.js?v=meeting-outcomes-1';
-import {mountActionReview, itemCount} from './action-review.js?v=meeting-outcomes-1';
-import {mountMeetingJira} from './jira-meeting.js?v=meeting-outcomes-1';
+import {mountInlineActions} from './inline-actions.js?v=jira-review-1';
+import {mountActionReview} from './action-review.js?v=meeting-layout-1';
+import {showLibrary} from './meeting-library.js';
 import {answerSources,answerTriggers,answerLink} from './answer-sources.js?v=4';
 import {BrowserAnswerSpeech} from './browser-answer-speech.js?v=streaming-3';
-import {mountSummaryItems} from './summary-items.js?v=summary-layout-2';
-import {findPreviousFollowups} from './meeting-series.js?v=cross-project-recap-1';
-import {mountFollowups} from './meeting-followups.js?v=opening-only';
+import {mountSummaryItems} from './summary-items.js?v=jira-review-1';
+import {findPreviousFollowups} from './meeting-series.js?v=meeting-layout-1';
+import {mountFollowups} from './meeting-followups.js?v=jira-progress-1';
 import {mountInterventions} from './meeting-interventions.js?v=meeting-outcomes-1';
-import {editMeetingKnowledge, reviewMeetingUpdate, newProjectMeeting} from './meeting-project.js?v=cross-project-recap-1';
+import {editMeetingKnowledge, reviewMeetingUpdate, newProjectMeeting} from './meeting-project.js?v=meeting-layout-1';
 import {TranscriptUpdates} from './meeting-live.js?v=live-transcript-1';
 import {MeetingAudio} from './meeting-audio.js?v=browser-turns-1';
 import {groupTranscript, recordingContent, speakerName, transcriptMatches, searchParts, playingUtterance, minutesContent, transcriptRecords} from './meeting-transcript.js?v=meeting-transcript-9';
@@ -19,21 +19,9 @@ export function leaveMeeting(){current?.dispose();current=null;}
 export async function showMeetings({api,shell,openDialog,field,navigate,toast,isCurrent=()=>true},id){
   const continueMeeting=previous=>newProjectMeeting({api,openDialog,field,previous,onCreate:m=>navigate(`meetings/${m.id}`)});
   if(!id){
-    const [meetings,projects,inbox]=await Promise.all([api('/meetings'),api('/domains'),api('/jira/action-inbox')]);if(!isCurrent())return;
-    shell(`<div class="heading"><div><h1>Meetings</h1></div><div class="actions"><button class="btn primary" id="new-meeting">New meeting</button></div></div>${meetings.length?meetings.map(m=>`<article class="session-row meeting-library-row"><a class="meeting-library-link" href="#meetings/${esc(m.id)}"><h3>${esc(m.title)}</h3><p class="muted">${m.project_name?esc(m.project_name)+' · ':''}${esc(m.status)}${inbox[m.id]?.attendee?' · Attendee':''} · ${new Date(m.created_at*1000).toLocaleString('en-US')}</p></a><button type="button" class="btn ar-library" data-review-actions="${esc(m.id)}" ${inbox[m.id]?.pending ? '' : 'hidden'}>${itemCount(inbox[m.id]?.pending || 0)} to review →</button><details class="meeting-menu"><summary aria-label="Manage ${esc(m.title)}">…</summary><div class="meeting-menu-items">${m.status==='ended'&&m.project_name?`<button data-continue-meeting="${m.id}">Continue meeting</button>`:''}<button data-rename-meeting="${m.id}">Rename</button><a href="/api/meetings/${m.id}/export" download>Export meeting</a><button class="danger" data-delete-meeting="${m.id}">Delete meeting…</button></div></details></article>`).join(''):'<div class="empty"><h2>Your meetings will appear here</h2><p>Create a meeting to start recording.</p></div>'}`,'Meetings');
-    document.querySelector('#new-meeting').onclick=()=>newProjectMeeting({api,openDialog,field,projects,onCreate:m=>navigate(`meetings/${m.id}`)});
-    document.querySelectorAll('[data-continue-meeting]').forEach(b=>b.onclick=()=>{b.closest('details').open=false;continueMeeting(meetings.find(m=>m.id===b.dataset.continueMeeting));});
-    document.querySelectorAll('[data-rename-meeting]').forEach(b=>b.onclick=()=>{const m=meetings.find(m=>m.id===b.dataset.renameMeeting);b.closest('details').open=false;openDialog('Rename meeting',field('title','Meeting title',m.title,'text','required maxlength="120"'),async fd=>{await api(`/meetings/${m.id}`,'PATCH',{title:fd.get('title')});navigate('meetings');});});
-    document.querySelectorAll('[data-delete-meeting]').forEach(b=>b.onclick=()=>{const m=meetings.find(m=>m.id===b.dataset.deleteMeeting);b.closest('details').open=false;openDialog('Delete meeting',`<p>Delete <strong>${esc(m.title)}</strong> and all its recordings, transcripts and notes? This cannot be undone.</p>`,async()=>{await api(`/meetings/${m.id}`,'DELETE');navigate('meetings');},'Delete meeting');});
-    const entry=id=>document.querySelector('[data-review-actions="'+CSS.escape(id)+'"]');
-    const sheet=mountActionReview({api,focusFallback:id=>entry(id)?.parentElement.querySelector('.meeting-library-link'),
-      onChange(id,n){
-        const b=entry(id);
-        if(b){b.hidden=!n;b.textContent=itemCount(n)+' to review →';}
-      }});
-    for(const m of meetings) entry(m.id).onclick=event=>sheet.open(m.id,m.title,event.currentTarget);
-    current={dispose:()=>sheet.dispose()};
-    bindMenus(document.querySelector('.workspace'));return;
+    const library=await showLibrary({api,shell,openDialog,field,navigate,isCurrent,continueMeeting,bindMenus});
+    if(library)current=library;
+    return;
   }
   let meeting=await api(`/meetings/${id}`);if(!isCurrent())return;
   let disposed=false,socket,audioInput,context,capture,starting=false,stopping=false,recordingRate=16000,pendingBuffers=[],captureFlushed=null;
@@ -58,6 +46,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     <section class="meeting-capture" aria-label="Record audio"><div class="meeting-session-bar"><button class="btn primary" id="meeting-record" aria-haspopup="dialog" aria-controls="meeting-recording-dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"/></svg><span>Start recording</span></button></div><dialog id="meeting-recording-dialog" class="meeting-recording-dialog" aria-labelledby="meeting-recording-title"><div class="dialog-head"><h2 id="meeting-recording-title">Choose audio source</h2><button class="btn" id="close-meeting-recording">Cancel</button></div><div class="meeting-audio-choices"><button class="btn meeting-audio-choice" data-record-source="microphone" autofocus><strong>Microphone only</strong><span>Record your voice or an in-person meeting.</span></button><button class="btn meeting-audio-choice" data-record-source="tab"><strong>Tab + microphone</strong><span>Choose a Chrome tab and enable “Share tab audio”.</span></button></div></dialog><p id="capture-warning" class="meeting-warning" role="status"></p></section><section class="meeting-bot" aria-label="Online meeting"><div class="meeting-method-actions"><button class="btn" id="bot-join"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>Invite Echooo</button><button class="btn" id="bot-leave" hidden>Leave meeting</button><div id="bot-issue" class="meeting-connection-issue" hidden><button class="meeting-icon-button" id="bot-issue-toggle" aria-label="Connection warning" aria-describedby="bot-error" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10.3 4.9-8 14A2 2 0 0 0 4 22h16a2 2 0 0 0 1.7-3.1l-8-14a2 2 0 0 0-3.4 0Z" transform="translate(0 -2)"/><path d="M12 8v5m0 3h.01"/></svg></button><p id="bot-error" class="meeting-connection-popover" popover="auto" role="tooltip"></p></div></div><p id="bot-status" role="status" aria-live="polite" hidden></p></section>
     </div>
     <section id="meeting-followups" class="meeting-followups" aria-label="Meeting follow-ups" hidden></section>
+    <section id="jira-progress" class="jira-progress" aria-label="Jira progress from previous meetings" hidden></section>
     <section class="meeting-assistant" aria-labelledby="meeting-assistant-title"><div class="meeting-section-heading"><h2 id="meeting-assistant-title">Assistant</h2><div id="bot-agent-controls" class="meeting-agent-controls" hidden><label><input type="checkbox" id="bot-chat-enabled"> Chat replies</label><label><input type="checkbox" id="bot-voice-enabled"> Answer when called</label><button class="btn" id="bot-stop">Stop speaking</button></div><div class="meeting-agent-controls" id="recording-answer-controls"><label><input type="checkbox" role="switch" id="recording-answer-enabled" checked> Answer when called</label><button class="btn" id="recording-answer-stop" disabled hidden>Stop speaking</button></div><a class="meeting-icon-button meeting-voice-settings" href="#settings" target="_blank" rel="noopener" aria-label="Voice settings" title="Voice settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 1.72l-.12.86a2 2 0 0 1-1.18 1.52l-.2.1a2 2 0 0 1-1.9-.18l-.7-.54a2 2 0 0 0-2.64.66l-.22.38a2 2 0 0 0 .64 2.64l.7.54a2 2 0 0 1 .72 1.76v.22a2 2 0 0 1-.72 1.76l-.7.54a2 2 0 0 0-.64 2.64l.22.38a2 2 0 0 0 2.64.66l.7-.54a2 2 0 0 1 1.9-.18l.2.1a2 2 0 0 1 1.18 1.52l.12.86a2 2 0 0 0 2 1.72h.44a2 2 0 0 0 2-1.72l.12-.86a2 2 0 0 1 1.18-1.52l.2-.1a2 2 0 0 1 1.9.18l.7.54a2 2 0 0 0 2.64-.66l.22-.38a2 2 0 0 0-.64-2.64l-.7-.54a2 2 0 0 1-.72-1.76v-.22a2 2 0 0 1 .72-1.76l.7-.54a2 2 0 0 0 .64-2.64l-.22-.38a2 2 0 0 0-2.64-.66l-.7.54a2 2 0 0 1-1.9.18l-.2-.1a2 2 0 0 1-1.18-1.52l-.12-.86A2 2 0 0 0 12.22 2Z"/><circle cx="12" cy="12" r="3"/></svg></a></div><div id="recording-answer-body"><p id="recording-answer-status" role="status" aria-live="polite" hidden></p><div id="recording-answer-content" hidden><p class="meeting-response-label">Latest response</p><p id="recording-answer-text" class="meeting-agent-answer" hidden></p><button class="meeting-text-button" id="recording-answer-sources" hidden>View answer & sources</button> <button class="meeting-text-button" id="recording-answer-expand" aria-expanded="false" aria-controls="recording-answer-text" hidden>Show more</button></div></div></section>
     <div class="meeting-reader-toolbar"><div class="meeting-navigation"><div role="tablist" aria-label="Meeting content"><button id="tab-transcript" role="tab" aria-selected="true" aria-controls="panel-transcript" data-panel="transcript">Transcript</button><button id="tab-summary" role="tab" aria-selected="false" aria-controls="panel-summary" tabindex="-1" data-panel="summary">Summary</button></div><div class="meeting-recording-tools"><span id="single-recording"></span><label class="meeting-recording-select" for="recording-picker"><span class="sr-only">Selected recording</span><select id="recording-picker"></select></label><button class="meeting-search-toggle" id="meeting-search-toggle" aria-label="Search transcript" title="Search transcript" aria-expanded="false" aria-controls="meeting-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></button><details class="meeting-menu" id="recording-menu"><summary aria-label="Transcript and recording options">…</summary><div class="meeting-menu-items"><button id="meeting-activity" aria-haspopup="dialog" aria-controls="meeting-activity-dialog">Messages & activity</button><button id="meeting-text">Add text note</button><button id="meeting-reprocess">Reprocess full recording</button><div id="recording-options"></div></div></details></div></div>
     <div class="meeting-processing"><div class="meeting-health"><p id="capture-status" role="status" class="sr-only"></p><p id="transcription-status" role="status"></p></div><button class="meeting-text-button" id="meeting-repair">Retry repair</button></div>
@@ -72,7 +61,6 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     </section>
     <section id="panel-summary" role="tabpanel" aria-labelledby="tab-summary" hidden><div class="meeting-minutes-reader"><section class="summary-overview" aria-labelledby="summary-overview-title"><div class="meeting-section-heading summary-heading"><h2 id="summary-overview-title">Overview</h2><div class="actions"><button class="btn" id="meeting-analyze">Generate summary</button><details class="meeting-menu" id="summary-menu" hidden><summary aria-label="Summary options">…</summary><div class="meeting-menu-items"><button id="meeting-regenerate">Regenerate summary</button></div></details></div></div><p class="meeting-summary-coverage" id="meeting-summary-coverage"></p><p id="meeting-summary-status" class="meeting-summary-status" role="status"></p><div id="meeting-minutes"></div></section>
       <section id="summary-items" aria-label="Meeting results" hidden><div class="outcomes-heading"><h2>Meeting outcomes</h2><span class="pending-total" data-pending-total hidden></span><button class="btn" type="button" data-filter aria-pressed="false">Needs confirmation</button></div><p class="sr-only" role="status"></p><p class="meeting-warning" role="alert"></p><div data-groups></div></section><div id="meeting-discussion"></div><section id="meeting-project-updates" class="meeting-project-updates" hidden><div class="meeting-section-heading"><h2>Project updates</h2><button class="btn" id="prepare-project-updates">Prepare updates</button></div><p class="muted">Review before saving to the project.</p><p id="project-updates-status" role="status"></p><div id="project-update-list"></div></section></div></section>
-    <dialog id="jira-item-tools" class="summary-jira-dialog" aria-labelledby="jira-tools-title"><div class="dialog-head"><h2 id="jira-tools-title">Jira options</h2><button type="button" class="btn" data-close-tools>Close</button></div><section id="jira-changes"></section></dialog>
     <dialog id="meeting-activity-dialog" class="meeting-activity-dialog" aria-labelledby="meeting-activity-title"><div class="dialog-head"><div><h2 id="meeting-activity-title">Messages & activity</h2></div><button class="btn" id="close-meeting-activity" autofocus aria-label="Close messages and activity">Close</button></div><div class="meeting-activity-body"><details class="inline-help"><summary>Meeting help</summary><p id="bot-help" class="muted"></p></details><details id="meeting-audio-help" class="meeting-audio-help"><summary>Recording tips</summary><p class="muted">For online meetings or videos, open the meeting or video in a Chrome tab before starting. Your microphone records your voice.</p></details><p class="meeting-activity-privacy">Private replies stay here and out of meeting notes.</p><section id="bot-agent-history" class="meeting-agent-history"><h3>Recent exchanges</h3><ol id="bot-agent-events"></ol></section><p id="meeting-activity-empty" class="meeting-placeholder">No messages yet.</p></div></dialog>
     <dialog id="meeting-answer-dialog" class="meeting-source-dialog" aria-labelledby="meeting-answer-title"><div class="dialog-head"><h2 id="meeting-answer-title">Direct answer</h2><button class="btn" id="close-meeting-answer">Close</button></div><div id="meeting-answer-detail"></div></dialog>
     <dialog id="meeting-source-dialog" class="meeting-source-dialog" aria-labelledby="meeting-source-title"><div class="dialog-head"><h2 id="meeting-source-title">Supporting conversation</h2><button class="btn" id="close-meeting-source" aria-label="Close source">Close</button></div><p id="meeting-source-point"></p><div id="meeting-source-passages"></div></dialog>
@@ -139,6 +127,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     onLocalSpeech:active=>{if(active)followupsPanel.stop();return browserSpeech.guard(active);},
     });
   const followupsPanel=mountFollowups($('#meeting-followups'),{api,base,openDialog,field,refresh,toast,
+    progressRoot:$('#jira-progress'),
     localRecording:()=>!!captureRecording && socket?.readyState===WebSocket.OPEN && !stopping && !botActive(),
     guardLocal:async active=>{
       if(active)interventionsPanel.stopLocalSpeech();
@@ -157,14 +146,6 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     try{await api(base+'/findings/extract','POST');await refresh();}catch(err){toast(err.message);}finally{b.disabled=false;}
   };
   $('#continue-meeting').onclick=()=>continueMeeting({...meeting,project_name:meeting.knowledge.project_name});
-  let toolsFinding=null;
-  const toolsDialog=$('#jira-item-tools');
-  const jiraPanel=mountMeetingJira({root:$('#jira-changes'),progress:document.createElement('section'),api,base,openDialog,field,showSource,
-    getMeeting:()=>({...meeting,findings:meeting.findings?.filter(f=>f.id===toolsFinding)||[]}),
-    getRecording:()=>undefined,onBindingChange:()=>{},openReview:()=>{}});
-  function openTools(fid){toolsFinding=fid;toolsDialog.showModal();jiraPanel.open('item');jiraPanel.reload();}
-  toolsDialog.querySelector('[data-close-tools]').onclick=()=>toolsDialog.close();
-  toolsDialog.onclose=()=>{toolsFinding=null;jiraPanel.open('closed');if(!disposed){inlineActions.invalidate();refresh().catch(e=>toast(e.message));}};
   const sheet=mountActionReview({api,returnToItem:true,
     focusFallback:(_mid,fid)=>activePanel==='summary'?findingsPanel.focusTarget(fid):inlineActions.focusTarget(fid)||$('#tab-transcript'),
     onChange(_mid,_n,change){
@@ -172,8 +153,8 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
       findingsPanel.clearFilter();inlineActions.apply(change);inlineActions.invalidate();
       refresh().catch(e=>toast(e.message));
     }});
-  const openDraft=(fid,button)=>sheet.open(id,meeting.title,button,fid);
-  const findingsPanel=mountSummaryItems($('#summary-items'),{api,base,getMeeting:()=>meeting,getScope:()=>selectedRecording,refresh,openDraft,openTools,
+  const openDraft=(fid,button,reopen=false)=>sheet.open(id,meeting.title,button,fid,reopen);
+  const findingsPanel=mountSummaryItems($('#summary-items'),{api,base,getMeeting:()=>meeting,getScope:()=>selectedRecording,refresh,openDraft,
     openSource:(f,uid)=>{
       sourceReturn={scroll:window.scrollY,recording:selectedRecording,fid:f.id};
       jumpToPassage(uid);
@@ -301,7 +282,6 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     drawBot();
     if(selectedRecording!=='notes'&&!meeting.recordings.some(r=>r.id===selectedRecording))selectedRecording=meeting.recordings.at(-1)?.id||'notes';
     findingsPanel.render(meeting);
-    jiraPanel.update();
     inlineActions.update(meeting);
     const {records}=recordingContent(meeting,selectedRecording);
     const {minutes,current:minutesCurrent}=minutesContent(meeting,selectedRecording);
@@ -822,7 +802,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   const timer=setInterval(()=>{if(socket&&!stopping&&!analysisTask&&captureRecording)updateRecording(captureRecording);},60000);
   const remoteTimer=setInterval(()=>{if(!disposed&&(!socket||meeting.recordings.some(r=>r.transcription?.phase==='verifying')))refresh().catch(()=>{});},3000);
   const unload=e=>{if(socket){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',unload);
-  current={dispose(){disposed=true;sheet.dispose();toolsDialog.close();window.removeEventListener('pagehide',stopBrowserSpeech);followupsPanel.dispose();interventionsPanel.dispose();findingsPanel.dispose();eventFeed?.close();clearInterval(timer);clearInterval(remoteTimer);clearTimeout(searchTimer);resizeObserver.disconnect();answerResizeObserver.disconnect();window.removeEventListener('resize',updateDockSpace);window.removeEventListener('wheel',onReadIntent);window.removeEventListener('touchmove',onReadIntent);window.removeEventListener('keydown',onReadIntent);activity.close();answerDialog.close();recordingDialog.close();workspace.removeEventListener('focusin',onFocus);window.removeEventListener('beforeunload',unload);release();flush();$('#meeting-player')?.pause();$('#meeting-source-dialog')?.close();dock.remove();document.documentElement.classList.remove('meeting-open');document.documentElement.style.removeProperty('--meeting-dock-height');document.documentElement.style.removeProperty('--meeting-nav-height');if(socket?.readyState===WebSocket.OPEN)socket.send('stop');else socket?.close();}};
+  current={dispose(){disposed=true;sheet.dispose();window.removeEventListener('pagehide',stopBrowserSpeech);followupsPanel.dispose();interventionsPanel.dispose();findingsPanel.dispose();eventFeed?.close();clearInterval(timer);clearInterval(remoteTimer);clearTimeout(searchTimer);resizeObserver.disconnect();answerResizeObserver.disconnect();window.removeEventListener('resize',updateDockSpace);window.removeEventListener('wheel',onReadIntent);window.removeEventListener('touchmove',onReadIntent);window.removeEventListener('keydown',onReadIntent);activity.close();answerDialog.close();recordingDialog.close();workspace.removeEventListener('focusin',onFocus);window.removeEventListener('beforeunload',unload);release();flush();$('#meeting-player')?.pause();$('#meeting-source-dialog')?.close();dock.remove();document.documentElement.classList.remove('meeting-open');document.documentElement.style.removeProperty('--meeting-dock-height');document.documentElement.style.removeProperty('--meeting-nav-height');if(socket?.readyState===WebSocket.OPEN)socket.send('stop');else socket?.close();}};
   status(meeting.status==='ended'?'Meeting ended':meeting.recording?'Recording on another page':meeting.recordings.length?'Audio saved':'Ready to record');draw();loadSelectedAudio();
   const route=location.hash.slice(1).split('/').map(decodeURIComponent);
   if(route[2]==='summary'||route[2]==='review'||(meeting.status==='ended'&&!['transcript','answers','passages'].includes(route[2])))setPanel('summary');

@@ -1,17 +1,17 @@
-import {mountRecapPicker, recapPickerHTML} from './meeting-series.js?v=cross-project-recap-1';
+import {mountRecapPicker, recapPickerHTML} from './meeting-series.js?v=meeting-layout-1';
 
 const esc = (v='') => String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const available = m => m.visibility === 'shareable' && !m.audiences.length && (!m.expires_at || m.expires_at > Date.now()/1000);
 export const projectOptions = (domains, selected) => '<option value="">No project</option>' + domains.map(d=>`<option value="${esc(d.id)}" ${d.id===selected?'selected':''}>${esc(d.name)}</option>`).join('');
 
-export function newProjectMeeting({api,openDialog,field,projects,previous,onCreate}) {
+export function newProjectMeeting({api,openDialog,field,projects,projectId=null,previous,onCreate}) {
   const newProjectValue=':new';
-  const title=field('title','Meeting title',previous?.title||'','text','required maxlength="120"');
+  const title=field('title','Meeting title',previous?.title||'','text','required maxlength="120" placeholder="e.g. Weekly sync"');
   const project=previous
     ? `<p class="muted">Continuing ${esc(previous.title)} · ${esc(previous.project_name)}</p>`
     : `<div class="form-field"><label for="new-project">Project <span class="muted">(optional)</span></label>
         <select id="new-project" name="project_id">
-          ${projectOptions(projects,null)}<option value="${newProjectValue}">+ New project…</option>
+          ${projectOptions(projects,projectId)}<option value="${newProjectValue}">+ New project…</option>
         </select></div>
       <div id="inline-project" hidden><div class="form-field">
         <label for="new-project-name">Project name</label>
@@ -21,17 +21,26 @@ export function newProjectMeeting({api,openDialog,field,projects,previous,onCrea
       </div></div>`;
   const goal=field('goal','Meeting goal','','text','maxlength="2000"');
   const goalField=`<details id="new-meeting-goal" ${previous?'':'hidden'}><summary>Meeting goal (optional)</summary>${goal}</details>`;
-  const body=previous ? title+project+goalField+recapPickerHTML
-    : `<div class="recap-basics">${title}${project}</div>${goalField}${recapPickerHTML}`;
+  const body=`<div class="recap-basics">${title}${project}</div>${goalField}
+    <label class="recap-option"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v5h5M3 9a9 9 0 1 1 1 8M12 7v5l3 2"/></svg>
+      Include an opening recap<input type="checkbox" role="switch" id="include-recap" aria-controls="opening-sources" ${previous?'checked':''}></label>
+    <div id="opening-sources" ${previous?'':'hidden'}>${recapPickerHTML}</div>`;
   const modal=openDialog(previous?'Continue meeting':'New meeting',body,async fd=>{
     const choice=fd.get('project_id'), creating=choice===newProjectValue;
     const data={title:fd.get('title'),project_id:creating?null:choice||null,goal:previous||choice?fd.get('goal'):''};
     if(previous)data.previous_id=previous.id;
     if(creating)data.new_project={name:fd.get('project_name').trim()};
     onCreate(await picker.save(choice => api('/meetings','POST',{...data,...choice})));
-  },previous?'Continue meeting':'Create meeting',{className:'recap-dialog'});
+  },previous?'Continue meeting':'Create meeting',{className:'recap-dialog meeting-create'});
   const picker=mountRecapPicker(modal,{api,previousId:previous?.id});
-  if(previous){picker.load(null);return modal;}
+  const toggle=modal.querySelector('#include-recap'),sources=modal.querySelector('#opening-sources');
+  function syncRecap(){
+    sources.hidden=!toggle.checked;
+    if(toggle.checked)picker.load(previous?null:modal.querySelector('#new-project').value);
+    else picker.disable();
+  }
+  toggle.onchange=syncRecap;
+  if(previous){syncRecap();return modal;}
 
   const select=modal.querySelector('#new-project'),name=modal.querySelector('#new-project-name');
   const conflict=modal.querySelector('#existing-project');
@@ -54,7 +63,7 @@ export function newProjectMeeting({api,openDialog,field,projects,previous,onCrea
     modal.querySelector('#inline-project').hidden=!creating;
     name.disabled=!creating;
     modal.querySelector('#new-meeting-goal').hidden=!select.value;
-    picker.load(select.value);
+    syncRecap();
     if(creating){validateName();name.focus();}
   }
   select.onchange=syncProject;

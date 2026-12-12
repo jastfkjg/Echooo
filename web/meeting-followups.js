@@ -1,5 +1,6 @@
 import {recapContent, sectionChoices} from './recap-content.js?v=recap-layout-1';
 import {serverAudioURL} from './server-audio.js?v=1';
+import {mountJiraProgress,readingChoice} from './jira-progress.js?v=1';
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ref=i=>({id:i.id,token:i.token});
@@ -20,12 +21,12 @@ function sourceLinks(card) {
   return `<details data-origins class="recap-origins"><summary>From ${links.length} previous meetings</summary><ul>${links.map(link=>`<li>${link}</li>`).join('')}</ul></details>`;
 }
 
-function openingHTML(card,playing,target,busy){
+function openingHTML(card,playing,target,busy,hasJira){
   const queued = card.mode === 'queued';
   let playback = '';
   if (playing) playback = '<button class="btn" data-action="stop">Stop playback</button>';
   else if (queued) playback = `<span role="status">Recap playback in progress</span>${target==='meeting'?'<button class="btn" data-action="stop-room">Stop playback</button>':''}`;
-  else if (target) playback = `<button class="btn" data-action="speak"${card.sections?.length>1?' aria-haspopup="dialog"':''}>${busy==='speak'?'Preparing audio…':playLabel(target)}</button>`;
+  else if (target) playback = `<button class="btn" data-action="speak"${card.sections && (card.sections.length>1||hasJira)?' aria-haspopup="dialog"':''}>${busy==='speak'?'Preparing audio…':playLabel(target)}</button>`;
   if (card.sections) {
     const actions = line => {
       if (!line.item_id) return '';
@@ -56,14 +57,16 @@ function openingHTML(card,playing,target,busy){
       ${!playing&&!queued?'<button class="btn" data-action="skip">Skip</button>':''}</div>`;
 }
 
-export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,localRecording,guardLocal}){
+export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,localRecording,guardLocal,progressRoot}){
   let meeting,lastHTML,busy=false,disposed=false,playback=null,generation=0;
+  const jira=mountJiraProgress(progressRoot,{api,base,onChange:()=>render(meeting)});
   const destination = () => meeting?.followups?.opening?.room_audio_ready ? 'meeting' : localRecording() ? 'browser' : null;
   function render(next){
     meeting=next;
+    jira.render(next);
     const {opening}=next.followups||{};
     if(playback&&(!opening||![playback.token,playback.previous].includes(opening.token)||destination()!=='browser'))stop();
-    const html=next.status!=='ended' && opening ? openingHTML(opening,!!playback,destination(),busy) : '';
+    const html=next.status!=='ended' && opening ? openingHTML(opening,!!playback,destination(),busy,!!jira.reading()) : '';
     if(html!==lastHTML){
       const details = ['[data-opening]','[data-origins]','[data-extra]'].map(selector=>
         [selector,root.querySelector(selector)?.open]);
@@ -89,11 +92,12 @@ export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,loc
   const review=(action,items,edits={})=>api(`${base}/followups`,'POST',{action,items:items.map(ref),...edits});
   const act=(action,token,extra={})=>api(`${base}/opening`,'POST',{action,token,...extra});
 
-  async function speak(card,target,sections){
+  async function speak(card,target,sections,report=null){
     if(disposed || !target || target!==destination() || meeting.followups.opening?.token!==card.token)
       throw new Error('Meeting audio or the recap changed. Open the recap and try again.');
     const run=++generation;
-    const result=await act('speak',card.token,{delivery:target, ...(sections ? {sections} : {})});
+    const result=await act('speak',card.token,{delivery:target, ...(sections ? {sections} : {}),
+      ...(report ? {jira:{token:report.token,offset:report.offset}} : {})});
     if(!result.audio)return;
     if(disposed||run!==generation||destination()!==target){await act('cancel',result.token);return;}
     const url=serverAudioURL(result.audio),audio=new Audio(url);
@@ -127,12 +131,24 @@ export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,loc
       return;
     }
     const target=destination();
-    if(action==='speak' && opening.sections?.length>1 && target){
+    const report=jira.reading();
+    if(action==='speak' && opening.sections && (opening.sections.length>1||report) && target){
       const keys=opening.sections.map(s=>s.key);
-      const modal=openDialog('Sections to read aloud',sectionChoices(opening.sections,keys),async fd=>{
+      const modal=openDialog('Sections to read aloud',sectionChoices(opening.sections,keys)+readingChoice(report),async fd=>{
         const sections=fd.getAll('section');
-        if(!sections.length)throw new Error('Choose at least one section.');
-        await speak(opening,target,sections);
+        const include=fd.has('jira');
+        if(!sections.length&&!include)throw new Error('Choose at least one section.');
+        try {await speak(opening,target,sections,include?report:null);}
+        catch(e){
+          if(include&&e.status===409){
+            modal.close();
+            toast(e.message);
+            jira.refresh();
+            await refresh();
+            return;
+          }
+          throw e;
+        }
         if(!disposed)await refresh();
       },playLabel(target),{focusSelector:'input[type=checkbox]'});
       const update=()=>{modal.querySelector('[type=submit]').disabled=!modal.querySelector('input:checked');};
@@ -149,5 +165,5 @@ export function mountFollowups(root,{api,base,openDialog,field,refresh,toast,loc
     }catch(e){if(!disposed)toast(e.message);}
     finally{if(!disposed){busy=false;render(meeting);await refresh().catch(e=>toast(e.message));}}
   };
-  return {render,stop,dispose(){disposed=true;stop();root.onclick=null;}};
+  return {render,stop,dispose(){disposed=true;jira.dispose();stop();root.onclick=null;}};
 }

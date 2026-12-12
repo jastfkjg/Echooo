@@ -5,7 +5,7 @@ const activityDate = m => date.format((m.last_activity_at ?? m.created_at) * 100
 const pageSize = 6;
 
 export const recapPickerHTML = `<section class="recap-picker" aria-labelledby="recap-question">
-  <h3 id="recap-question">Choose previous meetings for your opening recap.</h3>
+  <h3 id="recap-question">Choose meetings</h3>
   <div class="recap-columns"><div class="recap-history">
     <div class="recap-heading"><h4 data-primary-heading>Previous meetings</h4><span class="recap-count" role="status"></span></div>
     <input type="search" class="recap-search" aria-label="Find a meeting" placeholder="Find a meeting" hidden>
@@ -222,7 +222,14 @@ export function mountRecapPicker(modal, {api, meetingId, previousId, seriesOnly 
   modal.addEventListener('close', () => {
     ++generation; ++request; clearTimeout(timer); clearTimeout(availabilityTimer);
   }, {once:true});
-  return {load, async save(submitSelection) {
+  function disable(){
+    // An opt-out must cancel both in-flight requests and any previously previewed selection.
+    ++generation; ++request;
+    clearTimeout(timer);clearTimeout(availabilityTimer);
+    rows=[];selected.clear();preview=null;ready=true;
+    submit.disabled=false;
+  }
+  return {load, disable, async save(submitSelection) {
     if (!ready || (selected.size && !preview)) throw new Error('Review the opening preview before saving.');
     const choice = {source_meeting_ids:[...selected], preview_id:preview?.preview_id || null,...crossSelection()};
     const body = modal.querySelector('.dialog-body');

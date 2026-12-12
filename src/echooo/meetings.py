@@ -261,8 +261,12 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
         with store.scope(owner(request)) as r:
             projects = {d['id']: d['name'] for d in r.list(db.domains)}
             configs = {k['meeting_id']: k for k in r.list(db.meeting_knowledge)}
-            return [{**m, 'project_name': projects.get(configs.get(m['id'], {}).get('project_id'))}
-                for m in reversed(r.list(db.meetings))]
+            result = []
+            for m in reversed(r.list(db.meetings)):
+                project_id = configs.get(m['id'], {}).get('project_id')
+                result.append({**m, 'recording': m['id'] in captures,
+                    'project_id': project_id, 'project_name': projects.get(project_id)})
+            return result
 
     @app.get('/api/meetings/{mid}/knowledge')
     async def meeting_knowledge(request: Request, mid: str):

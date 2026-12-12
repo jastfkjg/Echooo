@@ -1,26 +1,25 @@
 import {escapeJira as esc} from './jira-connections.js';
 
-const dueFormat = new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});
-function dueLabel(value) {
-  const date=/^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(value+'T00:00:00Z');
-  return date && Number.isFinite(date.getTime()) ? dueFormat.format(date) : value;
-}
+import {dateLabel,ticketFacts,ticketLink} from './jira-meeting.js';
 
 function rowHTML(item) {
   let outcome='',action='';
   if(item.status==='applied'){
     const label=item.target==='create'?'Jira ticket created':item.edited?'Jira ticket updated':'Jira ticket linked';
-    outcome=`<span class="inline-action-receipt"><span aria-hidden="true">✓</span> ${label} · <b>${esc(item.ticket.key)}</b></span>`;
-    action=`<a class="btn" data-ticket href="${esc(item.ticket.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open ${esc(item.ticket.key)} in Jira">Open in Jira ↗</a>`;
+    outcome=`<span class="inline-action-receipt"><span aria-hidden="true">✓</span> ${label}</span>`;
+    action=ticketLink(item.ticket);
   } else if(item.status==='ready'){
     action='<button class="btn" type="button" data-review-inline>Review Jira draft →</button>';
   } else {
     const label=item.status==='skipped'?'Kept in Echooo':item.status==='sending'?'Sending to Jira…':'Jira delivery unconfirmed';
+    if(item.status!=='skipped')action='<button class="btn" type="button" data-review-inline>Check delivery</button>';
     outcome=`<span class="inline-action-outcome">${label}</span>`;
   }
+  const facts=item.ticket && item.status==='applied'?ticketFacts(item.ticket):
+    [['Owner',item.owner],['Due',dateLabel(item.due)]].filter(([,value])=>value);
   return `<article class="inline-action" data-item="${esc(item.id)}" tabindex="-1"><div><h3>${esc(item.title)}</h3>
-    <div class="inline-action-facts">${item.owner?`<span>Owner <b>${esc(item.owner)}</b></span>`:''}
-      ${item.due?`<span>Due <b>${esc(dueLabel(item.due))}</b></span>`:''}</div>${outcome}</div>${action}</article>`;
+    <div class="inline-action-facts">${facts.map(([key,value])=>`<span>${key} <b>${esc(value)}</b></span>`).join('')}</div>
+    ${outcome}</div>${action}</article>`;
 }
 
 export function mountInlineActions(root,{api,base,getPanel,openDraft,onRows=()=>{}}){

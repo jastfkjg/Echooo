@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from echooo import assistant_voice, database as db, opening_recap as briefs
 from echooo.contracts import Input
+from echooo.jira_progress import opening_scope
 from echooo.meeting_findings import digest, evidence_current
 from echooo.meeting_knowledge import lock_meeting, participation_started
 from echooo.meeting_retrieval import terms
@@ -29,12 +30,18 @@ class ItemReview(Input):
     deadline: str | None = Field(default=None, max_length=200)
 
 
+class JiraReading(Input):
+    token: str = Field(min_length=64, max_length=64)
+    offset: int = Field(ge=-720, le=840)
+
+
 class CardAction(Input):
     action: Literal['include', 'skip', 'speak', 'played', 'cancel']
     token: str
     ids: list[str] = Field(default_factory=list, max_length=3)
     delivery: Literal['browser', 'meeting'] = 'browser'
     sections: list[briefs.Section] | None = Field(default=None, max_length=3)
+    jira: JiraReading | None = None
 
 
 class ContinueMeeting(Input):
@@ -337,7 +344,7 @@ def opening(r, meeting, cfg, settings):
             summary_sources=[{k: m[k] for k in ('id', 'title', 'created_at')} for m in summary_sources],
             delivery={c['source_key']: c['status'] for c in claims},
             voice_sections=[])
-    if (delivery and delivery['source_key'] == prefix + token and delivery['status'] in {'queued', 'thinking', 'speaking'}
+    if (delivery and delivery['source_key'].split(':')[-1] == token and delivery['status'] in {'queued', 'thinking', 'speaking'}
             and time.time() - delivery['created_at'] < 180):
         card['mode'] = 'queued'
     return card
@@ -360,14 +367,17 @@ def spoken_text(items):
 class MeetingFollowups:
     def __init__(self, store, knowledge, findings, bots):
         self.store, self.knowledge, self.findings, self.bots = store, knowledge, findings, bots
+        self.jira_progress = None
 
     def view(self, r, meeting, cfg, findings=None, sources=None):
         mid = meeting['id']
         settings = settings_for(r, mid)
         card = opening(r, meeting, cfg, settings)
+        scope = opening_scope(r, meeting, settings, cfg.get('project_id'))
         if card:
             card['room_audio_ready'] = self.room_speaker(r.owner, mid) is not None
         return dict(previous_id=settings['previous_id'], recap_revision=settings['revision'],
+            jira_scope=scope[0] if scope else None,
             source_meeting_ids=settings['source_meeting_ids'],
             voice_sections=[],
             can_edit_opening=meeting['status'] == 'active' and not cfg.get('project_locked'),
@@ -523,7 +533,16 @@ class MeetingFollowups:
 
     def guard_speech(self, agent, event):
         with self.store.scope(agent.who) as r:
-            self.card(r, agent.mid, event['source_key'].split(':')[-1], {'queued'})
+            parts = event['source_key'].split(':')
+            meeting, cfg, settings, _ = self.card(r, agent.mid, parts[-1], {'queued'})
+            if len(parts) == 4:
+                self.guard_jira(r, meeting, cfg, settings, parts[2])
+
+    @staticmethod
+    def guard_jira(r, meeting, cfg, settings, key):
+        scope = opening_scope(r, meeting, settings, cfg.get('project_id'))
+        if not scope or scope[0] != key:
+            raise Problem('Refresh Jira progress before reading it aloud.', 409)
 
     def claim_opening(self, who, mid):
         """A claim belongs to the meeting, even if a new bot connection replaces the first."""
@@ -598,6 +617,15 @@ class MeetingFollowups:
                 save_version(r, db.meeting_recaps, settings, selection=list(dict.fromkeys(data.ids)))
                 return {}
         text = (briefs.text_for(card['sections'], data.sections) if 'sections' in card else spoken_text(card['items']))
+        report = None
+        if data.jira:
+            # Only a separate host selection can add counts to speech. Never add Jira to public chat.
+            if not self.jira_progress or 'sections' not in card or data.sections is None:
+                raise Problem('Choose the opening sections to read aloud.')
+            report = await self.jira_progress(who, mid, data.jira.offset)
+            if not report or report['token'] != data.jira.token or report['counts']['unavailable'] == report['counts']['total']:
+                raise Problem('Jira progress changed. Refresh it and review the new counts.', 409)
+            text = '\n\n'.join(filter(None, [text, report['speech']]))
         if not text:
             raise Problem('Choose at least one available section to read aloud.')
         if data.delivery == 'meeting':
@@ -615,9 +643,12 @@ class MeetingFollowups:
         # Claim the exact card after slow synthesis. Two tabs cannot both claim it.
         with self.store.scope(who) as r:
             meeting, cfg, settings, card = self.card(r, mid, data.token, {'ready'})
+            if report:
+                self.guard_jira(r, meeting, cfg, settings, report['scope'])
             settings = save_version(r, db.meeting_recaps, settings)
             token = card_token(mid, settings['revision'], cfg, card['items'], card.get('sections'))
-            key = f'recap:{settings["revision"]}:{token}'
+            marker = report['scope'] + ':' if report and data.delivery == 'meeting' else ''
+            key = f'recap:{settings["revision"]}:{marker}{token}'
             if data.delivery == 'browser':
                 r.add(db.meeting_agent_events, meeting_id=mid, connection_id='browser-recap', source_key=key,
                     audience='voice', sender=who, request='Read opening recap', response=text, status='speaking', error='')

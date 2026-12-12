@@ -3,8 +3,8 @@ import {mountAssistantVoice} from './assistant-voice-settings.js?v=1';
 let disposeAssistantVoice=()=>{};
 import {showMeetingDebug} from './meeting-debug.js?v=5';
 import { Voice } from './voice.js';
-import {showMeetings, leaveMeeting} from './meetings.js?v=cross-project-recap-1';
-import {newProjectMeeting} from './meeting-project.js?v=cross-project-recap-1';
+import {showMeetings, leaveMeeting} from './meetings.js?v=meeting-layout-1';
+import {newProjectMeeting} from './meeting-project.js?v=meeting-layout-1';
 import { voiceControls, sessionHeader, updateVoiceUI } from './chat-ui.js';
 import {sessionStatus, filterSessions, privateContextForm, bindPrivateContext} from './session-ui.js?v=project-simple-3';
 import {enhanceSelects} from './select.js';
@@ -99,19 +99,26 @@ async function refreshBase() {
 const domainName=id=>state.domains.find(d=>d.id===id)?.name || 'Removed domain';
 function navigate(hash) { if(location.hash==='#'+hash) renderRoute(); else location.hash=hash; }
 function shell(body,crumb='Project knowledge',chatHeader='') {
+  const meetings=state.route[0]==='meetings' && crumb==='Meetings' && state.route[2]!=='debug';
+  const meetingClass=meetings?(state.route[1]?'meeting-detail':'meeting-library'):'';
+  const menuButton=`<button class="icon-btn mobile-menu" data-action="menu" aria-label="Open navigation" aria-expanded="false">${icon('menu')}</button>`;
   const pending=state.proposals.filter(p=>p.status==='pending').length;
   const knowledge=['domains','domain','review'].includes(state.route[0]);
-  $('#app').innerHTML=`<div class="shell ${chatHeader?'chat-shell':''}"><aside class="sidebar">${brand}
-    <button class="btn primary" data-action="new-meeting">${icon('plus')}New meeting</button>
+  $('#app').innerHTML=`<div class="shell ${meetingClass} ${chatHeader?'chat-shell':''}"><aside class="sidebar">${brand}
+    ${meetings?'':`<button class="btn primary" data-action="new-meeting">${icon('plus')}New meeting</button>`}
     <nav aria-label="Workspace"><a class="navlink ${state.route[0]==='meetings'?'active':''}" href="#meetings" ${state.route[0]==='meetings'?'aria-current="page"':''}>${icon('mic')}<span>Meetings</span></a><a class="navlink ${state.route[0]==='connections'?'active':''}" href="#connections">${icon('link')}<span>Connections</span></a></nav>
     <div class="sidebar-secondary"><details class="knowledge-nav" ${knowledge?'open':''}><summary class="navlink">${icon('folder')}<span>Project knowledge</span></summary>
       <a class="navlink ${state.route[0]==='domains'?'active':''}" href="#domains">${icon('grid')}<span>All projects</span></a>
       <nav class="domain-nav" aria-label="Projects">${state.domains.map(d=>`<a class="navlink ${state.route[1]===d.id?'active':''}" href="#domain/${d.id}/memories"><i class="domain-dot ${esc(d.color)}"></i><span class="name">${esc(d.name)}</span></a>`).join('')}</nav>
       <button class="navlink" data-action="new-domain">${icon('plus')}<span>Add project</span></button>
       <a class="navlink ${state.route[0]==='review'?'active':''}" href="#review">${icon('review')}<span>Memory review</span>${pending?`<span class="count">${pending}</span>`:''}</a>
-    </details></div>
+    </details>${meetingClass==='meeting-library'?'<nav id="meeting-projects" aria-label="Filter meetings by project"></nav>':''}</div>
     <div class="side-bottom">${state.route[0]==='sessions'?`<a class="navlink active" href="#sessions">${icon('chat')}<span>Conversations</span></a>`:''}<a class="navlink ${state.route[0]==='settings'?'active':''}" href="#settings">${icon('settings')}<span>Settings</span></a><div class="profile"><span class="avatar">${esc(state.user.name.slice(0,1).toUpperCase())}</span><div><strong>${esc(state.user.name)}</strong><small>Private workspace</small></div></div></div>
-    </aside><main class="main" id="main"><header class="topbar">${chatHeader||`<div class="path"><button class="icon-btn mobile-menu" data-action="menu" aria-label="Open navigation" aria-expanded="false">${icon('menu')}</button><span>Echooo</span><span>/</span><strong>${esc(crumb)}</strong></div><span class="status">Meeting agent</span>`}</header><div class="workspace">${body}</div></main></div>`;
+    </aside><main class="main" id="main">${meetings?'':`<header class="topbar">${chatHeader||`<div class="path"><button class="icon-btn mobile-menu" data-action="menu" aria-label="Open navigation" aria-expanded="false">${icon('menu')}</button><span>Echooo</span><span>/</span><strong>${esc(crumb)}</strong></div><span class="status">Meeting agent</span>`}</header>`}<div class="workspace">${body}</div></main></div>`;
+  if(meetings){
+    $('.workspace [data-nav-slot]').insertAdjacentHTML('afterbegin',menuButton);
+    for(const link of $$('.sidebar .navlink'))link.title=link.textContent.trim();
+  }
   bindActions();
 }
 const demoBanner=()=>state.config.demo?`<div class="banner">${icon('info')}<span>Demo mode · Connect a live model for natural replies.</span></div>`:'';
