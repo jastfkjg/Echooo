@@ -5,10 +5,9 @@ const activityDate = m => date.format((m.last_activity_at ?? m.created_at) * 100
 const pageSize = 6;
 
 export const recapPickerHTML = `<section class="recap-picker" aria-labelledby="recap-question">
-  <h3 id="recap-question">What should we bring into this meeting? <small>(optional)</small></h3>
-  <p class="recap-description muted"></p>
+  <h3 id="recap-question">Choose previous meetings for your opening recap.</h3>
   <div class="recap-columns"><div class="recap-history">
-    <div class="recap-heading"><h4>Previous meetings</h4><span class="recap-count" role="status"></span></div>
+    <div class="recap-heading"><h4 data-primary-heading>Previous meetings</h4><span class="recap-count" role="status"></span></div>
     <input type="search" class="recap-search" aria-label="Find a meeting" placeholder="Find a meeting" hidden>
     <div class="recap-list"><label class="recap-all"><input type="checkbox"><span>Select all meetings</span></label>
       <div class="recap-rows"></div></div>
@@ -16,23 +15,41 @@ export const recapPickerHTML = `<section class="recap-picker" aria-labelledby="r
     <div class="actions"><button type="button" class="meeting-text-button" data-more hidden>Show more meetings</button>
     <button type="button" class="meeting-text-button" data-retry hidden>Try again</button>
     <button type="button" class="meeting-text-button" data-omit hidden>Continue without a recap</button></div>
-  </div><aside class="recap-card" aria-label="Your opening card">
-    <h4>Your opening card</h4><p data-total role="status"></p><div data-content></div>
+    <details data-external hidden><summary>Add meetings from other projects</summary>
+      <div class="recap-external-filters"><input type="search" data-external-search aria-label="Find a meeting in other projects" placeholder="Find a meeting">
+      <select data-native-select data-project-filter aria-label="Filter other projects"><option value="">All other projects</option></select></div>
+      <div class="recap-list" data-external-list></div><p class="muted recap-status" data-external-empty></p>
+      <button type="button" class="meeting-text-button" data-external-more hidden>Show more meetings</button>
+    </details>
+  </div><aside class="recap-card" aria-label="Opening recap">
+    <h4>Opening recap</h4><p data-selection-count class="muted" aria-live="polite"></p><p data-total role="status"></p><div data-content></div>
     <button type="button" class="meeting-text-button" data-preview-retry hidden>Refresh preview</button>
     <p data-delivery>When Echooo joins, it posts this recap to everyone in the meeting chat.</p>
   </aside></div></section>`;
 
-export function mountRecapPicker(modal, {api, meetingId, previousId, savedIds = null}) {
+export function mountRecapPicker(modal, {api, meetingId, previousId, seriesOnly = Boolean(previousId), savedIds = null}) {
   const root = modal.querySelector('.recap-picker'), q = selector => root.querySelector(selector);
   const search = q('input[type=search]'), master = q('.recap-all input'), list = q('.recap-rows');
   const status = q('.recap-status'), more = q('[data-more]'), retry = q('[data-retry]'), omit = q('[data-omit]');
   const submit = modal.querySelector('button[type=submit]');
   let rows = [], visible = [], selected = new Set(), limit = pageSize, generation = 0, ready = false, project = '';
 
+  const external = q('[data-external]'), externalList = q('[data-external-list]');
+  const externalSearch = q('[data-external-search]'), projectFilter = q('[data-project-filter]');
+  const externalMore = q('[data-external-more]');
+  let externalLimit = pageSize;
+  const grouped = () => Boolean(project && !seriesOnly);
+  const isExternal = m => grouped() && m.project_id !== project;
+  const crossSelection = () => rows.some(m => isExternal(m) && selected.has(m.id)) ? {include_other_projects:true} : {};
+  const matches = (m, term) => !term || [m.title, m.project_name, activityDate(m)].join(' ').toLocaleLowerCase().includes(term);
   let preview = null, request = 0, timer, availabilityTimer;
   function updateChecks() {
     const selectable = visible.filter(m => !m.recording);
-    q('.recap-count').textContent = ready ? `${selected.size} of ${rows.filter(m => !m.recording).length} selected` : '';
+    const picked = rows.filter(m => selected.has(m.id));
+    const projectCount = new Set(picked.map(m=>m.project_id).filter(Boolean)).size;
+    q('.recap-count').textContent = ready ? `${picked.filter(m=>!isExternal(m)).length} selected` : '';
+    q('[data-selection-count]').textContent = ready && picked.length
+      ? `${picked.length} meeting${picked.length===1?'':'s'}${projectCount ? ` · ${projectCount} project${projectCount===1?'':'s'}` : ''}` : '';
     const checked = selectable.filter(m => selected.has(m.id)).length;
     master.checked = selectable.length > 0 && checked === selectable.length;
     master.indeterminate = checked > 0 && checked < selectable.length;
@@ -61,7 +78,7 @@ export function mountRecapPicker(modal, {api, meetingId, previousId, savedIds = 
       if (!root.isConnected || !modal.open || version !== request) return;
       try {
         const data = await api('/meeting-recap-preview', 'POST', {source_meeting_ids:[...selected],
-          project_id:previousId ? null : project || null, meeting_id:meetingId || null});
+          project_id:previousId || project===':new' ? null : project || null, meeting_id:meetingId || null, ...crossSelection()});
         if (version !== request || !root.isConnected || !modal.open) return;
         preview = data;
         paintPreview(data.notice || (data.sections.length ? '' : 'No transcript or shared follow-ups are available for this recap.'));
@@ -74,49 +91,74 @@ export function mountRecapPicker(modal, {api, meetingId, previousId, savedIds = 
     }, 220);
   }
   q('[data-preview-retry]').onclick = refreshPreview;
+  function rowHTML(m,showProject) {
+    return `<label class="recap-row">
+      <input type="checkbox" value="${esc(m.id)}" ${m.recording?'disabled':''} ${selected.has(m.id)?'checked':''}><span class="recap-row-body">
+      <span class="recap-row-heading"><strong>${esc(m.title)}</strong><small>${esc(activityDate(m))}</small></span>
+      ${!showProject?'':`<small>${esc(m.project_name || 'No project')}</small>`}
+      <span class="recap-example">${m.recording?'<span class="recap-recording">Recording</span>':esc(m.preview[0]?.statement || (m.has_transcript?'No shared open follow-ups':'No transcript yet'))}
+      ${!m.recording && m.count>1?`<small>+${m.count-1} more</small>`:''}</span></span></label>`;
+  }
+  function renderExternal() {
+    const others = rows.filter(isExternal);
+    const projects = new Map(others.map(m=>[m.project_id || ':none',m.project_name || 'No project']));
+    const options = '<option value="">All other projects</option>' + [...projects].sort((a,b)=>a[1].localeCompare(b[1]))
+      .map(([id,name])=>`<option value="${esc(id)}">${esc(name)}</option>`).join('');
+    if (projectFilter.innerHTML !== options) {
+      const filter = projectFilter.value;
+      projectFilter.innerHTML = options;
+      projectFilter.value = projects.has(filter) ? filter : '';
+    }
+    const term = externalSearch.value.trim().toLocaleLowerCase();
+    const results = others.filter(m=>(!projectFilter.value || (m.project_id || ':none')===projectFilter.value) && matches(m,term));
+    externalList.innerHTML = results.slice(0,externalLimit).map(m=>rowHTML(m,true)).join('');
+    externalList.hidden = !results.length;
+    q('[data-external-empty]').textContent = ready && !results.length ? (others.length?'No matching meetings.':'No meetings from other projects.') : '';
+    externalMore.hidden = results.length<=externalLimit;
+  }
   function render() {
     const term = search.value.trim().toLocaleLowerCase();
-    visible = rows.filter(m => !term || [m.title, m.project_name, activityDate(m)].join(' ').toLocaleLowerCase().includes(term));
-    search.hidden = rows.length <= pageSize;
+    const primary = rows.filter(m=>!isExternal(m));
+    q('[data-primary-heading]').textContent = grouped() ? (project===':new' ? 'New project' : primary[0]?.project_name || modal.querySelector('#new-project')?.selectedOptions[0]?.label || 'Current project') : 'Previous meetings';
+    visible = primary.filter(m=>matches(m,term));
+    search.hidden = primary.length <= pageSize && !term;
     more.hidden = limit >= visible.length;
     q('.recap-list').hidden = !visible.length;
     q('.recap-all span').textContent = term ? 'Select search results' : previousId ? 'Select all series meetings' : project ? 'Select all project meetings' : 'Select all meetings';
-    list.innerHTML = visible.slice(0,limit).map(m => `<label class="recap-row">
-      <input type="checkbox" value="${esc(m.id)}" ${m.recording?'disabled':''} ${selected.has(m.id)?'checked':''}><span class="recap-row-body">
-      <span class="recap-row-heading"><strong>${esc(m.title)}</strong><small>${esc(activityDate(m))}</small></span>
-      ${project?'':`<small>${esc(m.project_name || 'No project')}</small>`}
-      <span class="recap-example">${m.recording?'<span class="recap-recording">Recording</span>':esc(m.preview[0]?.statement || (m.has_transcript?'No shared open follow-ups':'No transcript yet'))}
-      ${!m.recording && m.count>1?`<small>+${m.count-1} more</small>`:''}</span></span></label>`).join('');
+    list.innerHTML = visible.slice(0,limit).map(m=>rowHTML(m,!project)).join('');
+    external.hidden = !grouped();
+    if (grouped()) renderExternal();
     if (ready) status.textContent = visible.length ? '' : term ? 'No matching meetings.' : 'No previous meetings.';
     updateChecks();
   }
   function finish(data, ids) {
     rows = data;
     const available = new Set(rows.filter(m => !m.recording).map(m => m.id));
-    selected = new Set((ids ?? (project || previousId ? [...available] : [])).filter(id => available.has(id)));
+    selected = new Set((ids ?? (project || previousId ? rows.filter(m=>!isExternal(m)).map(m=>m.id) : [])).filter(id => available.has(id)));
     ready = true;
     retry.hidden = true;
     omit.hidden = true;
     submit.disabled = false;
+    if (crossSelection().include_other_projects) external.open = true;
     render(); refreshPreview();
   }
   async function load(projectId, initialIds = savedIds) {
     clearTimeout(availabilityTimer);
     const version = ++generation;
     project = projectId;
+    external.open = false; externalLimit = pageSize; externalSearch.value = ''; projectFilter.value = '';
     rows = []; selected.clear(); ready = false; limit = pageSize; search.value = '';
-    q('.recap-description').textContent = 'Choose meetings to include their discussion and shared follow-ups in your opening recap.';
     refreshPreview();
     retry.hidden = true;
     omit.hidden = true;
     submit.disabled = true;
     render();
-    if (project === ':new') { finish([], []); return; }
     status.textContent = 'Loading previous meetings…';
     const params = new URLSearchParams();
     if (meetingId) params.set('meeting_id',meetingId);
     else if (previousId) params.set('previous_id', previousId);
-    else if (project) params.set('project_id',project);
+    else if (project && project!==':new') params.set('project_id',project);
+    if (grouped()) params.set('include_other_projects','true');
     const url = '/meeting-recap-sources?' + params;
     const current = () => version === generation && root.isConnected && modal.open;
     async function checkAvailability() {
@@ -126,11 +168,11 @@ export function mountRecapPicker(modal, {api, meetingId, previousId, savedIds = 
           const data = await api(url);
           if (current() && !modal.querySelector('.dialog-body').inert && JSON.stringify(data) !== JSON.stringify(rows)) {
             const oldSize = selected.size;
-            const focusId = list.contains(document.activeElement) && document.activeElement.value;
+            const focusId = root.querySelector('.recap-row input:focus')?.value;
             rows = data;
             selected = new Set(data.filter(m => !m.recording && selected.has(m.id)).map(m => m.id));
             render();
-            if (focusId) list.querySelector(`input:not(:disabled)[value="${CSS.escape(focusId)}"]`)?.focus({preventScroll:true});
+            if (focusId) root.querySelector(`input:not(:disabled)[value="${CSS.escape(focusId)}"]`)?.focus({preventScroll:true});
             if (selected.size !== oldSize) {
               refreshPreview();
               status.textContent = 'An unavailable meeting was removed from your selection.';
@@ -155,7 +197,13 @@ export function mountRecapPicker(modal, {api, meetingId, previousId, savedIds = 
   }
   search.oninput = () => { limit = pageSize; render(); };
   search.onkeydown = event => { if (event.key === 'Enter') event.preventDefault(); };
-  list.onchange = ({target}) => {
+  externalSearch.oninput = projectFilter.onchange = () => { externalLimit=pageSize; renderExternal(); };
+  externalSearch.onkeydown = search.onkeydown;
+  externalMore.onclick = () => {
+    const start = externalLimit;
+    externalLimit += pageSize; renderExternal(); externalList.querySelectorAll('input')[start]?.focus();
+  };
+  list.onchange = externalList.onchange = ({target}) => {
     if (!target.matches('input[type=checkbox]:enabled')) return;
     target.checked ? selected.add(target.value) : selected.delete(target.value);
     updateChecks(); refreshPreview();
@@ -176,7 +224,7 @@ export function mountRecapPicker(modal, {api, meetingId, previousId, savedIds = 
   }, {once:true});
   return {load, async save(submitSelection) {
     if (!ready || (selected.size && !preview)) throw new Error('Review the opening preview before saving.');
-    const choice = {source_meeting_ids:[...selected], preview_id:preview?.preview_id || null};
+    const choice = {source_meeting_ids:[...selected], preview_id:preview?.preview_id || null,...crossSelection()};
     const body = modal.querySelector('.dialog-body');
     body.inert = true;
     try { return await submitSelection(choice); }
@@ -195,6 +243,6 @@ export function findPreviousFollowups({api, openDialog, meeting, onSave}) {
     }));
     await onSave();
   }, 'Save recap', {className:'recap-dialog', focusSelector:'[data-close]'});
-  const picker = mountRecapPicker(modal, {api, meetingId:meeting.id, savedIds:followups.source_meeting_ids});
+  const picker = mountRecapPicker(modal, {api, meetingId:meeting.id, seriesOnly:Boolean(followups.previous_id), savedIds:followups.source_meeting_ids});
   picker.load(knowledge.project_id);
 }

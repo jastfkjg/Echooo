@@ -255,7 +255,7 @@ class SelectControl {
 }
 
 export function enhanceSelects(root = document) {
-  root.querySelectorAll('select:not([multiple])').forEach(select => {
+  root.querySelectorAll('select:not([multiple]):not([data-native-select])').forEach(select => {
     if (!controls.has(select)) controls.set(select, new SelectControl(select));
     else controls.get(select).sync();
   });

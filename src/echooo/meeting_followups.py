@@ -225,7 +225,7 @@ def recap_source_options(r, project, before, captures, series_id=None):
     latest_text = func.coalesce(h.last_text, h.created_at)
     latest_audio = func.coalesce(h.last_audio, h.created_at)
     activity = case((latest_text > latest_audio, latest_text), else_=latest_audio)
-    query = select(h.id, h.title, h.project_name, h.created_at, h.recording, activity.label('last_activity_at'),
+    query = select(h.id, h.title, h.project_id, h.project_name, h.created_at, h.recording, activity.label('last_activity_at'),
         h.last_text.is_not(None).label('has_transcript')).order_by(activity.desc(), h.id.desc())
     rows = {m['id']: dict(m, count=0, preview=[]) for m in r.c.execute(query).mappings()}
     for rank, (_, item) in enumerate(shared_history_items(r, history)):
@@ -257,7 +257,8 @@ def preview_content(r, history, ids, *, confirm=False):
 
 def save_sources(r, meeting, project, settings, source_ids, captures, choice=None):
     series = settings['series_id'] if settings.get('previous_id') else None
-    history, ids = source_history(r, project, meeting['created_at'], source_ids, captures, series)
+    allow_external = bool(choice and choice.preview_id and choice.include_other_projects and not series)
+    history, ids = source_history(r, None if allow_external else project, meeting['created_at'], source_ids, captures, series)
     brief = None
     if choice and choice.preview_id:
         material, _, signature = preview_content(r, history, ids, confirm=True)
@@ -265,7 +266,7 @@ def save_sources(r, meeting, project, settings, source_ids, captures, choice=Non
         if (not saved or saved['signature'] != signature or
                 saved['created_at'] < time.time() - briefs.PREVIEW_LIFETIME):
             raise Problem('The opening preview changed. Refresh it before saving.', 409)
-        brief = {**saved['brief'], 'anchors': {m['id']: m['anchor'] for m in material}}
+        brief = {**saved['brief'], 'include_other_projects': allow_external, 'anchors': {m['id']: m['anchor'] for m in material}}
     save_version(r, db.meeting_recaps, settings, source_meeting_ids=ids, selection=None,
         brief=brief, skipped=False)
 
@@ -288,7 +289,8 @@ def opening(r, meeting, cfg, settings):
         if delivery and delivery['status'] == 'spoken' and not settings.get('brief'):
             return None
     brief = settings.get('brief')
-    history = project_history(r, project, meeting['created_at'], include_unassigned=sources is not None, ended_only=sources is None)
+    scope = None if brief and brief.get('include_other_projects') and sources is not None else project
+    history = project_history(r, scope, meeting['created_at'], include_unassigned=sources is not None, ended_only=sources is None)
     filters = []
     if sources is not None:
         filters.append(history.c.id.in_(sources))
@@ -396,6 +398,8 @@ class MeetingFollowups:
                 before = meeting['created_at']
                 settings = settings_for(r, meeting['id'])
                 series = settings['series_id'] if settings['previous_id'] else None
+            if data.include_other_projects and not series:
+                project = None
             history, ids = source_history(r, project, before, data.source_meeting_ids, self.bots.captures, series)
             return preview_content(r, history, ids)
 
@@ -629,7 +633,8 @@ def install_routes(app, manager, owner):
         return await manager.preview(owner(request), data)
 
     @app.get('/api/meeting-recap-sources')
-    async def sources(request: Request, project_id: str | None = None, meeting_id: str | None = None, previous_id: str | None = None):
+    async def sources(request: Request, project_id: str | None = None, meeting_id: str | None = None,
+                      previous_id: str | None = None, include_other_projects: bool = False):
         with manager.store.scope(owner(request)) as r:
             before = None
             series_id = None
@@ -642,6 +647,8 @@ def install_routes(app, manager, owner):
             if previous_id:
                 project_id = manager.previous_project(r, previous_id, project_id, before)
                 series_id = settings_for(r, previous_id)['series_id']
+            if include_other_projects and not series_id:
+                project_id = None
             return recap_source_options(r, project_id, before, manager.bots.captures, series_id)
 
     @app.put('/api/meetings/{mid}/recap-sources')

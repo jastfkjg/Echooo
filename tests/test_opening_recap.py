@@ -318,3 +318,37 @@ def test_combined_summary_receives_recent_discussion_and_older_context(client, a
     draft = preview(client, ids)
     assert draft['notice'] == ''
     assert draft['text'] == 'Meeting summary\nThe rollout followed the initial pilot and two trials.'
+
+
+def test_cross_project_sources_are_explicit_and_scoped_to_one_recap(client, app, other):
+    external = source(client, app)
+    project = domain(client, 'Product')
+    local = create(client, 'Pilot design', project)
+    client.post(path(local) + '/utterances', json={'content':'Pilot design is underway.'})
+    ended(client, local)
+    params = {'project_id': project, 'include_other_projects': True}
+    rows = client.get('/api/meeting-recap-sources', params=params).json()
+    assert {m['title'] for m in rows} == {'Rollout review', 'Pilot design'}
+    assert {m['id'] for m in rows if m['project_id'] == project} == {local['id']}
+    assert other.get('/api/meeting-recap-sources', params=params).json() == []
+
+    ids = [local['id'], external['id']]
+    draft = preview(client, ids, **params)
+    picked = dict(source_meeting_ids=ids, preview_id=draft['preview_id'], include_other_projects=True)
+    assert other.post('/api/meetings', json={'title':'Foreign', **picked}).status_code == 409
+    target = create(client, 'Pilot kickoff', project, **picked)
+    detail = client.get(path(target)).json()
+    assert detail['knowledge']['project_id'] == project and detail['knowledge']['reference_ids'] == []
+    assert detail['followups']['previous_id'] is None
+    card = detail['followups']['opening']
+    assert card['text'] == draft['text']
+    assert {m['id'] for m in card['summary_sources']} == set(ids)
+    assert {i['meeting_id'] for i in card['items']} == {external['id']}
+    assert client.get('/api/meeting-recap-sources', params={'meeting_id':target['id'], 'include_other_projects':True}).json() == rows
+    local_only = preview(client, [local['id']], meeting_id=target['id'])
+    saved = client.put(path(target) + '/recap-sources', json=dict(source_meeting_ids=[local['id']],
+        preview_id=local_only['preview_id'], recap_revision=detail['followups']['recap_revision'],
+        knowledge_revision=detail['knowledge']['revision']))
+    assert saved.is_success
+    assert view(client,target)['opening']['text'] == local_only['text']
+    assert 'Who will monitor' not in local_only['text']
