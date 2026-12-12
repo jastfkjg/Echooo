@@ -8,7 +8,7 @@ import logging
 import shutil
 import time
 import wave
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import replace
 
 import httpx
@@ -111,6 +111,10 @@ def reconcile_passages(r, result, existing, rid):
         name, count = max(counts.items(), key=lambda p: p[1])
         if count >= 500 and count / sum(counts.values()) >= .85:
             names[label] = name
+    # A repeated batch speaker or one backed by a human correction is never
+    # a one-off switch. Never compare the letters of live and batch speakers.
+    runs = Counter(label for label, _ in segments(words, None))
+    known = set(votes) | {label for label, count in runs.items() if count > 1}
     changed = []
     for u in list(existing):
         part = [w for w in words if u['start_ms'] <= (w['start'] + w['end']) / 2 < u['end_ms']]
@@ -119,11 +123,13 @@ def reconcile_passages(r, result, existing, rid):
         source = sources.get(u['id'])
         state = source['state'] if source else {}
         values = {}
-        groups = segments(part, None)
+        machine_only = (source and not state.get('audio_review') and not state.get('content_edited')
+                        and not state.get('speaker_edited') and u['content'] == state['content']
+                        and u['speaker'] == state['speaker'])
+        groups = segments(part, None, known, batch_turn=machine_only and state.get('turn') is not None)
         # Rebuild machine-only turn boundaries from final word-level attribution.
         # Keep the original ID for the first turn; new turns receive their own anchors.
-        if (source and not state.get('audio_review') and not state.get('content_edited') and not state.get('speaker_edited')
-                and u['content'] == state['content'] and u['speaker'] == state['speaker'] and len(groups) > 1):
+        if machine_only and len(groups) > 1:
             for index, (label, group) in enumerate(groups):
                 values = dict(content=join_words(group)[:6000], speaker=names.get(label) or label_name(label, rid),
                     start_ms=group[0]['start'], end_ms=group[-1]['end'])
@@ -142,8 +148,8 @@ def reconcile_passages(r, result, existing, rid):
             values['content'] = join_words(part)[:6000]
         if (source and not state.get('speaker_edited') and u['speaker'] == state['speaker']) or (not source and u['speaker'] == 'Unknown speaker'):
             counts = defaultdict(float)
-            for w in part:
-                counts[w.get('speaker')] += w['end'] - w['start']
+            for label, group in groups:
+                counts[label] += sum(w['end'] - w['start'] for w in group)
             label, count = max(counts.items(), key=lambda p: p[1])
             values['speaker'] = (names.get(label) or label_name(label, rid)) if count / sum(counts.values()) >= .85 else 'Unknown speaker'
         if any(u[k] != v for k, v in values.items()):
@@ -164,7 +170,8 @@ class BatchTranscriber:
         return httpx.AsyncClient(base_url=self.settings.assemblyai_api_url.rstrip('/'),
             headers={'Authorization': self.settings.assemblyai_api_key}, timeout=httpx.Timeout(60, write=300))
 
-    async def submit(self, audio, *, upload_url=None, checkpoint=lambda **changes: None, review=False):
+    async def submit(self, audio, *, upload_url=None, checkpoint=lambda **changes: None,
+                     review=False, single_speaker=False):
         # Lossless compression makes long recordings practical on slower uplinks.
         # WAV remains supported on installations without ffmpeg.
         if not upload_url and len(audio) > 1024 * 1024 and shutil.which('ffmpeg'):
@@ -196,11 +203,14 @@ class BatchTranscriber:
             # A lost POST response is ambiguous: never silently create a second paid job.
             checkpoint(stage='submitting', submission_uncertain=True)
             try:
-                response = await client.post('/v2/transcript', json={
+                payload = {
                     'audio_url': upload_url,
                     'speech_models': ['assemblyai-stt-3-7', 'universal-2'],
                     'disfluencies': review,
-                    'speaker_labels': not review, 'language_detection': True})
+                    'speaker_labels': not (review or single_speaker), 'language_detection': True}
+                if payload['speaker_labels']:
+                    payload['speaker_options'] = {'include_speaker_confidence': True}
+                response = await client.post('/v2/transcript', json=payload)
                 response.raise_for_status()
             except httpx.HTTPStatusError as exc:
                 if 400 <= exc.response.status_code < 500:
@@ -229,8 +239,9 @@ class RecordingTranscriptions:
         self.feed = TranscriptFeed()
         self.reviews = AudioReviews(store, self.provider, ai, locks, self.feed)
 
-    def writer(self, who, mid, rid):
-        return TranscriptWriter(self.store, who, mid, rid, self.feed, self.reviews if self.available else None)
+    def writer(self, who, mid, rid, *, single_speaker=False):
+        return TranscriptWriter(self.store, who, mid, rid, self.feed, self.reviews if self.available else None,
+            single_speaker=single_speaker)
 
     @property
     def available(self):
@@ -317,6 +328,7 @@ class RecordingTranscriptions:
                 return
             start_ms = state.get('repair_start_ms') or 0
             end_ms = state.get('repair_end_ms') or round(rec['samples'] * 1000 / rec['sample_rate'])
+            single_speaker = state.get('single_speaker') is True
             if not job_id:
                 self.state(who, mid, rid, stage='preparing')
                 if [p['sequence'] for p in parts] != list(range(len(parts))) or sum(len(p['pcm']) for p in parts) != rec['samples'] * 2:
@@ -329,7 +341,7 @@ class RecordingTranscriptions:
                     pcm = b''.join(p['pcm'] for p in parts)
                     wav.writeframesraw(pcm[round(start_ms * rec['sample_rate'] / 1000)*2:round(end_ms * rec['sample_rate'] / 1000)*2])
                 job_id = await asyncio.wait_for(self.provider.submit(buffer.getvalue(),
-                    upload_url=state.get('upload_url'),
+                    upload_url=state.get('upload_url'), single_speaker=single_speaker,
                     checkpoint=lambda **changes: self.state(who, mid, rid, **changes)), 900)
                 self.state(who, mid, rid, job_id=job_id, submission_uncertain=False)
             self.state(who, mid, rid, stage='polling')
@@ -367,6 +379,15 @@ class RecordingTranscriptions:
                 for w in result.get('words') or []:
                     w['start'] += start_ms
                     w['end'] += start_ms
+            if single_speaker:
+                # A repair or full pass has its own labels. Keep the recording's
+                # single speaker even on a resumed job or a word-only result.
+                if not result.get('utterances') and result.get('words'):
+                    result['utterances'] = [{'speaker': 'A', 'words': result['words']}]
+                for passage in result.get('utterances') or []:
+                    passage['speaker'] = 'A'
+                    for word in passage.get('words') or []:
+                        word['speaker'] = 'A'
             self.state(who, mid, rid, stage='applying')
             # Applying additions and invalidating summaries is one owner-scoped transaction.
             async with self.locks[mid]:
@@ -465,6 +486,7 @@ class LiveTranscription:
         self.task = None
         self.provider = None
         self.agent_context = agent_context
+        self.speaker_labels = True
         self.session = 0
         self.last_final_sample = 0
         self.gap_start = None
@@ -528,7 +550,7 @@ class LiveTranscription:
                 session = self.session
                 self.provider = self.factory()
                 if hasattr(self.provider, 'speaker_labels'):
-                    self.provider.speaker_labels = True
+                    self.provider.speaker_labels = self.speaker_labels
                 await asyncio.wait_for(self.provider.connect(**({'agent_context': self.agent_context} if self.agent_context else {})), 10)
                 await self.on_state('live', 'Live transcription reconnected. Missing audio will be repaired when recording stops.' if session > 1 else '')
                 offset_ms = round(base_sample * 1000 / self.rate)
@@ -601,11 +623,9 @@ class LiveTranscription:
                     return
                 attempts += 1
                 logger.warning('Live transcription reconnect: session=%s type=%s', self.session, type(exc).__name__)
-                await self.on_state('reconnecting', 'Audio is saving. Reconnecting transcription…')
                 # Start fresh near real time; saved audio is the durable backlog.
                 while not self.queue.empty():
                     self.queue.get_nowait()
-                await asyncio.sleep(min(RECONNECT_SECONDS * 2 ** min(attempts - 1, 4), 15))
             finally:
                 for task in (receiver, sender):
                     if task:
@@ -616,6 +636,11 @@ class LiveTranscription:
                     with contextlib.suppress(Exception):
                         await asyncio.wait_for(self.provider.close(), 2)
                 self.provider = None
+            # Retire the old sender before accepting audio for a new speaker
+            # session. Otherwise it can drain the next session's first frames.
+            if not self.stopping:
+                await self.on_state('reconnecting', 'Audio is saving. Reconnecting transcription…')
+                await asyncio.sleep(min(RECONNECT_SECONDS * 2 ** min(attempts - 1, 4), 15))
 
     async def finish(self):
         if self.stopping:

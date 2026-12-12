@@ -111,7 +111,8 @@ export function mountSummaryItems(root,{api,base,controls,getMeeting,getScope,op
     const pendingCount=items.filter(f=>isPending(f,actions.get(f.id))).length;
     allPending=pendingCount>0 && pendingCount===items.length;
     const total=controls.querySelector('[data-pending-total]');
-    total.hidden=!allPending||filtered;
+    const inJira=m.status==='ended'&&items.every(f=>['ready','sending','uncertain'].includes(actions.get(f.id)?.status));
+    total.hidden=!allPending||filtered||inJira;
     total.textContent=allPending?`${pendingCount} to confirm`:'';
     filter.hidden=!items.length||!filtered && (pendingCount===0||allPending);
     filter.setAttribute('aria-pressed',String(filtered));
@@ -121,7 +122,7 @@ export function mountSummaryItems(root,{api,base,controls,getMeeting,getScope,op
     const active=visible.filter(f=>!f.superseded&&f.status!=='rejected');
     draftIds=active.filter(f=>f.kind==='action_item'&&f.evidence_current&&!f.replacement_pending&&
       actions.get(f.id)?.status==='ready'&&!held(f,meeting)).map(f=>f.id);
-    const groupButton=draftIds.length?btn('batch',`Review ${draftIds.length} Jira draft${draftIds.length===1?'':'s'} →`,'btn primary review-drafts'):'';
+    const groupButton=m.status!=='ended'&&draftIds.length?btn('batch',`Review ${draftIds.length} Jira draft${draftIds.length===1?'':'s'} →`,'btn primary review-drafts'):'';
     const sectionHTML=([kind,name])=>{
       const selected=active.filter(f=>f.kind===kind);
       return selected.length?`<section class="result-section" aria-label="${name}"><h3>${categoryIcon(kind)}<span>${name}</span>${selected.length>1?'<small>'+selected.length+'</small>':''}</h3><div class="result-entries">${selected.map(row).join('')}</div>${kind==='action_item'?groupButton:''}</section>`:'';

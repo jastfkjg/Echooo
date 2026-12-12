@@ -80,7 +80,47 @@ def timed_words(raw, offset=0):
     return words
 
 
-def segments(words, fallback):
+def _isolated_switch(groups, dominant, known, *, batch_turn):
+    """Only smooth a brief, unsupported change inside one continuous turn.
+
+    Keep the provider's words intact for replay, later revisions and review.
+    A pause, overlap or a returning participant can indicate a real interruption.
+    """
+    if len(groups) != 3:
+        return False
+    (first, left), (other, middle), (last, right) = groups
+    if first is None or other is None or last != first or other in known:
+        return False
+    if not batch_turn and first != dominant:
+        return False
+    # Missing word labels may borrow the turn label for display. They cannot
+    # independently corroborate either side of a speaker change.
+    if left[-1].get('speaker') != first or right[0].get('speaker') != first:
+        return False
+    span = middle[-1]['end'] - middle[0]['start']
+    if not 0 < span <= 600:
+        return False
+    for side in (left, right):
+        if sum(w['end'] - w['start'] for w in side) < max(500, 2 * span):
+            return False
+    window = [left[-1], *middle, right[0]]
+    if any(w.get('word_is_final') is False for w in window):
+        return False
+    gaps = [b['start'] - a['end'] for a, b in zip(window, window[1:])]
+    if min(gaps) < 0 or max(gaps) > 120:
+        return False
+    scores = [word.get('speaker_confidence') for word in window]
+    if not batch_turn and all(score is None for score in scores):
+        # Older providers lack speaker scores. Require seamless timing on both
+        # sides and stronger duration evidence. Never use text confidence.
+        return span <= 350 and max(gaps) == 0
+    if not all(type(s) in (int, float) and 0 < s <= 1 for s in scores):
+        return False
+    # Speaker scores are relative, not calibrated probabilities.
+    return max(scores[1:-1]) <= .75 * min(scores[0], scores[-1])
+
+
+def segments(words, fallback, known=(), *, batch_turn=False):
     groups = []
     for w in words:
         label = w.get('speaker', fallback)
@@ -91,6 +131,8 @@ def segments(words, fallback):
             groups[-1][1].append(w)
         else:
             groups.append((label, [w]))
+    if _isolated_switch(groups, fallback, known, batch_turn=batch_turn):
+        return [(groups[0][0], words)]
     return groups
 
 
@@ -107,13 +149,31 @@ def remember(r, u, **state):
 
 
 class TranscriptWriter:
-    def __init__(self, store, who, mid, rid, feed, reviews=None):
+    def __init__(self, store, who, mid, rid, feed, reviews=None, *, single_speaker=False):
         self.store, self.who, self.mid, self.rid, self.feed = store, who, mid, rid, feed
         self.reviews = reviews
         self.context = SpeakerContext()
         self.unclassified = defaultdict(lambda: deque(maxlen=4))
         self.last_end = 0
         self.seen = set()
+        self.single_speaker = single_speaker
+        self.first_seen = defaultdict(dict)
+
+    def speaker(self, label, session):
+        return label_name('A', self.rid) if self.single_speaker else label_name(label, self.rid, session)
+
+    def groups(self, words, fallback, session, turn):
+        if self.single_speaker:
+            return [('A', words)]
+        history = self.first_seen[session]
+        known = {label for label, first in history.items() if turn is None or first != turn}
+        # Remember raw appearances, including a weak one that was smoothed.
+        # Replaying a correction to the same turn is not a second appearance.
+        for word in words or [{}]:
+            label = word.get('speaker', fallback)
+            if isinstance(label, str):
+                history.setdefault(label, turn)
+        return segments(words, fallback, known) or [(fallback, [])]
 
     def clear(self):
         self.feed.publish(self.who, self.mid, {'type': 'partial', 'text': '', 'recording_id': self.rid})
@@ -121,7 +181,7 @@ class TranscriptWriter:
     def consume(self, event, offset, session, duration):
         raw = event.raw
         if event.type == STTEventType.PARTIAL:
-            speaker = label_name(raw.get('speaker_label'), self.rid, session)
+            speaker = self.speaker(raw.get('speaker_label'), session)
             draft = event.transcript
             if self.reviews:
                 ranges, _, expected = self.context.inspect((session, speaker), draft, duration)
@@ -139,9 +199,7 @@ class TranscriptWriter:
             return []
         words = timed_words(raw.get('words'), offset)
         anchors = words or timed_words([{**w, 'text': ''} for w in raw.get('words', []) if isinstance(w, dict)], offset)
-        groups = segments(words, raw.get('speaker_label'))
-        if not groups:
-            groups = [(raw.get('speaker_label'), [])]
+        groups = self.groups(words, raw.get('speaker_label'), session, turn)
         rows = []
         pending = []
         updated = []
@@ -154,7 +212,7 @@ class TranscriptWriter:
                 end = min(duration, bounds[-1]['end']) if bounds else duration
                 content = event.transcript if len(groups) == 1 else join_words(part)
                 content = content[:6000]
-                speaker = label_name(label, self.rid, session)
+                speaker = self.speaker(label, session)
                 extra = {}
                 deferred = None
                 if self.reviews:
@@ -233,14 +291,12 @@ class TranscriptWriter:
                         continue
                     words = timed_words(revision.get('words'), state.get('offset', 0))
                     part = [w for w in words if u['start_ms'] <= (w['start'] + w['end']) / 2 < u['end_ms']]
-                    groups = segments(part, revision.get('speaker_label'))
-                    if not groups:
-                        groups = [(revision.get('speaker_label'), [])]
+                    groups = self.groups(part, revision.get('speaker_label'), session, state['turn'])
                     if len(groups) > 1 and (state.get('audio_review') or state.get('content_edited') or u['content'] != state['content']):
                         # Preserve human text and its anchors; mixed attribution stays uncertain.
                         groups = [(None, part)]
                     for index, (label, group) in enumerate(groups):
-                        values = {'speaker': label_name(label, self.rid, session)}
+                        values = {'speaker': self.speaker(label, session)}
                         if len(groups) > 1:
                             values.update(content=join_words(group), start_ms=group[0]['start'], end_ms=group[-1]['end'])
                         if index == 0:

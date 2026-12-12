@@ -1,5 +1,5 @@
-import {mountActionReview} from './action-review.js?v=meeting-layout-1';
-import {newProjectMeeting} from './meeting-project.js?v=meeting-layout-1';
+import {mountActionReview} from './action-review.js?v=jira-ux-2';
+import {newProjectMeeting} from './meeting-project.js?v=jira-review-2';
 import {escapeJira as esc} from './jira-connections.js';
 
 const dayLabel = new Intl.DateTimeFormat('en-US', {weekday:'long',month:'short',day:'numeric'});
@@ -30,7 +30,7 @@ function row(m,project,inbox){
       <h3><span title="${title}">${title}</span>${status}${inbox?.attendee?'<span class="sr-only">Attendee</span>':''}</h3>
       <span class="library-project">${m.project_name?projectDot(project)+esc(m.project_name):''}</span>
     </a>
-    ${inbox?.pending?`<button type="button" class="ar-library" data-review-actions="${id}" aria-label="Review action items for ${title}">${inbox.pending} to review <span aria-hidden="true">→</span></button>`:''}
+    ${inbox?.pending?`<button type="button" class="ar-library" data-review-actions="${id}" aria-label="Review ${inbox.pending} Jira items for ${title}">${inbox.pending} to review <span aria-hidden="true">→</span></button>`:''}
     <details class="meeting-menu"><summary aria-label="Manage ${title}">…</summary><div class="meeting-menu-items">
       ${m.status==='ended'&&m.project_name?`<button data-continue-meeting="${id}">Continue meeting</button>`:''}
       <button data-rename-meeting="${id}">Rename</button>
@@ -97,7 +97,11 @@ export async function showLibrary({api,shell,openDialog,field,navigate,isCurrent
     const {reviewActions,continueMeeting:previous,renameMeeting,deleteMeeting}=b.dataset;
     const m=meetings.find(m=>m.id===(reviewActions||previous||renameMeeting||deleteMeeting));
     if(!m)return;
-    if(reviewActions){sheet.open(m.id,m.title,b);return;}
+    if(reviewActions){
+      if(m.status==='ended')navigate('meetings/'+m.id+'/review');
+      else sheet.open(m.id,m.title,b);
+      return;
+    }
     b.closest('details').open=false;
     if(previous)continueMeeting(m);
     if(renameMeeting)openDialog('Rename meeting',field('title','Meeting title',m.title,'text','required maxlength="120"'),async fd=>{

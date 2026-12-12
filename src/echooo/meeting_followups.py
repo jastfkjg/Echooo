@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from echooo import assistant_voice, database as db, opening_recap as briefs
 from echooo.contracts import Input
-from echooo.jira_progress import opening_scope
+from echooo.jira_progress import confirmed_links, jira_sources, opening_scope
 from echooo.meeting_findings import digest, evidence_current
 from echooo.meeting_knowledge import lock_meeting, participation_started
 from echooo.meeting_retrieval import terms
@@ -64,7 +64,7 @@ def changed():
 def settings_for(r, mid):
     rows = r.list(db.meeting_recaps, db.meeting_recaps.c.meeting_id == mid)
     return rows[0] if rows else dict(meeting_id=mid, series_id=mid, previous_id=None,
-        selection=None, source_meeting_ids=None, brief=None, skipped=False, revision=0)
+        selection=None, source_meeting_ids=None, jira_source_meeting_ids=None, brief=None, skipped=False, revision=0)
 
 
 def save_version(r, table, row, **values):
@@ -244,6 +244,27 @@ def recap_source_options(r, project, before, captures, series_id=None):
     return list(rows.values())
 
 
+def jira_source_options(r, project, before, captures, series_id=None, source_ids=None):
+    """Private picker. Never load recap material or contact Jira for these choices."""
+    bindings = r.list(db.jira_projects, db.jira_projects.c.domain_id == project) if project else []
+    if not bindings:
+        return None
+    history = recap_history(r, project, before, captures, series_id)
+    h = history.c
+    query = select(h.id, h.title, h.created_at, h.recording).order_by(h.created_at.desc(), h.id.desc())
+    if source_ids is not None:
+        query = query.where(h.id.in_(source_ids))
+    meetings = r.c.execute(query).mappings().all()
+    if not meetings:
+        return []
+    links = confirmed_links(r, bindings[0], db.meetings.c.id.in_([row['id'] for row in meetings]))
+    tickets = defaultdict(dict)
+    for link in links:
+        result = link['result']
+        tickets[link['mid']].setdefault(result['id'], result['key'])
+    return [dict(row, ticket_keys=list(tickets[row['id']].values())) for row in meetings if row['id'] in tickets]
+
+
 def source_history(r, project, before, source_ids, captures, series_id=None):
     ids = list(dict.fromkeys(source_ids))
     history = recap_history(r, project, before, captures, series_id)
@@ -266,6 +287,14 @@ def save_sources(r, meeting, project, settings, source_ids, captures, choice=Non
     series = settings['series_id'] if settings.get('previous_id') else None
     allow_external = bool(choice and choice.preview_id and choice.include_other_projects and not series)
     history, ids = source_history(r, None if allow_external else project, meeting['created_at'], source_ids, captures, series)
+    jira_ids = settings.get('jira_source_meeting_ids')
+    if choice and choice.jira_source_meeting_ids is not None:
+        jira_ids = list(dict.fromkeys(choice.jira_source_meeting_ids))
+        if jira_ids:
+            choices = jira_source_options(r, project, meeting['created_at'], captures, series, jira_ids)
+            available = {row['id'] for row in choices or [] if not row['recording']}
+            if not available.issuperset(jira_ids):
+                raise Problem('Jira sources changed. Review your selected meetings.', 409)
     brief = None
     if choice and choice.preview_id:
         material, _, signature = preview_content(r, history, ids, confirm=True)
@@ -274,7 +303,7 @@ def save_sources(r, meeting, project, settings, source_ids, captures, choice=Non
                 saved['created_at'] < time.time() - briefs.PREVIEW_LIFETIME):
             raise Problem('The opening preview changed. Refresh it before saving.', 409)
         brief = {**saved['brief'], 'include_other_projects': allow_external, 'anchors': {m['id']: m['anchor'] for m in material}}
-    save_version(r, db.meeting_recaps, settings, source_meeting_ids=ids, selection=None,
+    save_version(r, db.meeting_recaps, settings, source_meeting_ids=ids, jira_source_meeting_ids=jira_ids, selection=None,
         brief=brief, skipped=False)
 
 
@@ -374,10 +403,16 @@ class MeetingFollowups:
         settings = settings_for(r, mid)
         card = opening(r, meeting, cfg, settings)
         scope = opening_scope(r, meeting, settings, cfg.get('project_id'))
+        # Action drafts also exist without a previous meeting or an opening recap.
+        projects = db.jira_projects.c
+        grant = r.c.execute(select(projects.id, projects.account_id).where(
+            projects.owner_id == r.owner, projects.domain_id == cfg['project_id'])).first() if cfg.get('project_id') else None
         if card:
             card['room_audio_ready'] = self.room_speaker(r.owner, mid) is not None
         return dict(previous_id=settings['previous_id'], recap_revision=settings['revision'],
             jira_scope=scope[0] if scope else None,
+            jira_review_scope=digest(list(grant)) if grant else None,
+            jira_source_meeting_ids=settings.get('jira_source_meeting_ids'),
             source_meeting_ids=settings['source_meeting_ids'],
             voice_sections=[],
             can_edit_opening=meeting['status'] == 'active' and not cfg.get('project_locked'),
@@ -440,7 +475,8 @@ class MeetingFollowups:
     def link_series(self, r, settings, previous_id):
         series = settings_for(r, previous_id)['series_id']
         save_version(r, db.meeting_recaps, settings, series_id=series, previous_id=previous_id,
-            skipped=False, selection=None, source_meeting_ids=None)
+            skipped=False, selection=None, source_meeting_ids=None,
+            jira_source_meeting_ids=[] if settings.get('jira_source_meeting_ids') is not None else None)
 
     def attach(self, who, mid, data):
         with self.store.scope(who) as r:
@@ -665,7 +701,8 @@ def install_routes(app, manager, owner):
 
     @app.get('/api/meeting-recap-sources')
     async def sources(request: Request, project_id: str | None = None, meeting_id: str | None = None,
-                      previous_id: str | None = None, include_other_projects: bool = False):
+                      previous_id: str | None = None, include_other_projects: bool = False,
+                      jira_only: bool = False):
         with manager.store.scope(owner(request)) as r:
             before = None
             series_id = None
@@ -677,7 +714,19 @@ def install_routes(app, manager, owner):
                     series_id = current['series_id']
             if previous_id:
                 project_id = manager.previous_project(r, previous_id, project_id, before)
-                series_id = settings_for(r, previous_id)['series_id']
+                previous = settings_for(r, previous_id)
+                series_id = previous['series_id']
+            if jira_only:
+                if not request.app.state.jira.configured:
+                    return None
+                rows = jira_source_options(r, project_id, before, manager.bots.captures, series_id)
+                if rows is None:
+                    return None
+                prior = jira_sources(previous) if previous_id else []
+                # Continuing a subset must not silently add older meetings the host excluded.
+                selection = set(prior) | {previous_id} if prior else None
+                return dict(meetings=rows, enabled=prior != [], selected_ids=[
+                    row['id'] for row in rows if not row['recording'] and (selection is None or row['id'] in selection)])
             if include_other_projects and not series_id:
                 project_id = None
             return recap_source_options(r, project_id, before, manager.bots.captures, series_id)

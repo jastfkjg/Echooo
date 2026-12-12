@@ -12,6 +12,33 @@ export function speakerName(value) {
   return value.replace(/^((?:Recovered speaker|Speaker) .+?)\s*·\s*[a-f0-9]+$/i, '$1');
 }
 
+// Count displayed human speech, after playback matches have been folded away.
+// A short one-off label stays in the transcript even if it cannot establish a
+// new participant. Connection-local labels cannot be added across reconnects.
+export function speakerCount(groups,singleSpeaker=false) {
+  const names=new Set(), labels=new Map(), connections=new Map();
+  for(const {speaker,records} of groups){
+    if(records[0].assistant||speaker==='Unidentified speaker')continue;
+    const match=/^(Recovered speaker|Speaker) [A-Z]+(?: \(connection (\d+)\))?$/.exec(speaker);
+    if(!match||!records[0].recording_id){names.add(speaker);continue;}
+    const connection=match[1]==='Recovered speaker'?'recovered':match[2]||'1';
+    const evidence=labels.get(speaker)||{connection,passages:0,ms:0};
+    evidence.passages+=records.length;
+    for(const row of records)evidence.ms+=Math.max(0,row.end_ms-row.start_ms);
+    labels.set(speaker,evidence);
+  }
+  let uncertain=false;
+  for(const {connection,passages,ms} of labels.values()){
+    if(passages===1&&ms<1000){uncertain=true;continue;}
+    connections.set(connection,(connections.get(connection)||0)+1);
+  }
+  const anonymous=singleSpeaker?0:Math.max(0,...connections.values());
+  const count=Math.max(names.size+anonymous,labels.size?1:0);
+  if(!count)return '';
+  const estimate=!singleSpeaker&&(connections.size>1||(uncertain&&names.size+labels.size>count));
+  return `${estimate?'At least ':''}${count} ${count===1?'speaker':'speakers'}`;
+}
+
 // Presentation groups only: original utterances and audio anchors stay intact.
 export function groupTranscript(records) {
   const normalized=text=>text.normalize('NFKC').toLocaleLowerCase().replace(/[\s\p{P}]/gu,'');

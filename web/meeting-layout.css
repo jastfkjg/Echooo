@@ -134,21 +134,30 @@ dialog.meeting-create:not(:has(#include-recap:checked)) {max-width:492px}
   display:flex;align-items:center;gap:10px;padding-top:17px;
   border-top:1px solid var(--line);font-size:14px;font-weight:530;cursor:pointer;margin:0;
 }
-.recap-option svg {width:18px;color:var(--muted)}
-.meeting-create #include-recap {
+.recap-option svg {width:18px;color:var(--muted);flex:none}
+.meeting-create .recap-option input[role=switch] {
   appearance:none;width:36px;min-height:0;height:22px;padding:3px;flex:none;
   border:0;border-radius:15px;background:var(--control-line);cursor:pointer;margin:0 0 0 auto;
 }
-.meeting-create #include-recap:checked {background:var(--accent)}
-#include-recap::before {content:"";display:block;width:16px;height:16px;border-radius:50%;background:var(--panel)}
-#include-recap:checked::before {transform:translateX(14px)}
+.meeting-create .recap-option input[role=switch]:checked {background:var(--accent)}
+.recap-option input[role=switch]::before {content:"";display:block;width:16px;height:16px;border-radius:50%;background:var(--panel)}
+.recap-option input[role=switch]:checked::before {transform:translateX(14px)}
+.meeting-create .recap-option:has(:disabled) {cursor:default;color:var(--muted)}
+.meeting-create .recap-option input:disabled {cursor:default}
+.jira-sources {margin-bottom:16px}
+.jira-sources p {margin:4px 0 0 28px;font-size:13px;line-height:1.45}
+.jira-sources summary {cursor:pointer;color:var(--accent);padding-block:6px;margin-left:28px;font-size:13px;font-weight:550}
+.jira-sources .recap-list {max-height:min(32vh,260px);overflow:auto;overscroll-behavior:contain;margin-top:4px}
+.jira-sources .recap-example {color:var(--muted)}
+.jira-sources .recap-all {position:sticky;top:0;z-index:1}
+.jira-sources .recap-row input {scroll-margin-top:48px}
 #opening-sources {margin-top:18px}
 #recap-question {font-size:16px}
 @media(min-width:701px) {
   .meeting-create:has(#include-recap:checked) .recap-basics {display:grid}
 }
 @media(prefers-reduced-motion:no-preference) {
-  #include-recap::before {transition:transform .15s ease}
+  .recap-option input[role=switch]::before {transition:transform .15s ease}
   dialog.meeting-create {transition:max-width .18s ease}
 }
 

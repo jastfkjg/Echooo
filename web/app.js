@@ -1,10 +1,11 @@
-import {showConnections} from './jira-connections.js';
+import {clearCommentDrafts} from './jira-comment-drafts.js';
+import {showConnections} from './jira-connections.js?v=3';
 import {mountAssistantVoice} from './assistant-voice-settings.js?v=1';
 let disposeAssistantVoice=()=>{};
 import {showMeetingDebug} from './meeting-debug.js?v=5';
 import { Voice } from './voice.js';
-import {showMeetings, leaveMeeting} from './meetings.js?v=jira-followups-1';
-import {newProjectMeeting} from './meeting-project.js?v=meeting-layout-1';
+import {showMeetings, leaveMeeting} from './meetings.js?v=jira-ux-2';
+import {newProjectMeeting} from './meeting-project.js?v=jira-review-2';
 import { voiceControls, sessionHeader, updateVoiceUI } from './chat-ui.js';
 import {sessionStatus, filterSessions, privateContextForm, bindPrivateContext} from './session-ui.js?v=project-simple-3';
 import {enhanceSelects} from './select.js';
@@ -137,7 +138,7 @@ async function renderRoute() {
     if(page==='meetings' && id && tab==='debug') {
       await showMeetingDebug({api,shell,isCurrent:()=>run===navigation},id);
     } else if(page==='meetings') {
-      await showMeetings({api,shell,openDialog,field,navigate,toast,isCurrent:()=>run===navigation},id);
+      await showMeetings({api,shell,openDialog,field,navigate,toast,ownerId:state.user.id,isCurrent:()=>run===navigation},id);
     } else if(page==='connections'){
       await showConnections({api,shell,domains:state.domains,openDialog,isCurrent:()=>run===navigation});
     } else if(page==='domain') {
@@ -641,7 +642,7 @@ function bindActions(root=document) {
       if(action==='revoke-session'){await api(`/sessions/${state.session.id}/revoke`,'POST');toast('Access revoked immediately. Memories will not be extracted automatically.');await renderRoute();}
       if(action==='retry-learning'){b.disabled=true;const p=await api(`/sessions/${state.session.id}/learn`,'POST');toast(`Ready for review: ${countLabel(p.length,'update')}.`);await renderRoute();}
       if(action==='refresh')await renderRoute();
-      if(action==='logout'){await api('/auth/logout','POST');disconnect();location.href='/';}
+      if(action==='logout'){await api('/auth/logout','POST');clearCommentDrafts();disconnect();location.href='/';}
       if(action==='voice'){
         if(state.voice?.active){state.voice.end();return;}
         if(!state.voice||state.socket?.readyState!==WebSocket.OPEN||state.voice.closed){disconnect();connect(state.session.id,state.guest);if(!state.guest)poll=setInterval(refreshSession,3500);toast('Reconnecting. Click Start voice when connected.');return;}

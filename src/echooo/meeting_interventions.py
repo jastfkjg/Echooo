@@ -297,6 +297,8 @@ class MeetingInterventions:
                             (p['status'] != 'stale' or not p['state'].get('task_reassess')) for p in items)]
 
     def arm_followup(self, who, mid, fingerprint, tasks, items, rows):
+        if self.closed:
+            return
         key = who, mid
         ids = self.waiting_tasks(tasks, items, rows)
         if not ids or self.followup_attempted.get(key) == fingerprint:
@@ -1267,6 +1269,10 @@ class MeetingInterventions:
             elif not task.done() and not task.get_loop().is_closed():
                 task.get_loop().call_soon_threadsafe(task.cancel)
         await asyncio.gather(*local, return_exceptions=True)
+        # Cancelling a scheduled coroutine before its first turn skips its finally block.
+        self.tasks.clear()
+        self.response_tasks.clear()
+        self.followup_tasks.clear()
         self.pending_drafts.clear()
         self.pending_reassessment.clear()
         self.followup_context.clear()

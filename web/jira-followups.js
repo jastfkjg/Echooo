@@ -1,114 +1,58 @@
 import {escapeJira as esc} from './jira-connections.js';
-import {evidence, ticketLink} from './jira-meeting.js';
+import {commentDrafts} from './jira-comment-drafts.js';
+import {button, followupContent, isPending, jiraLink, reviewContent, retryable, verifying} from './jira-followup-content.js?v=3';
+export {followupContent, reviewContent};
 
-const verifying=item=>['sending','uncertain'].includes(item.state);
-const retryable=item=>['suggested','failed'].includes(item.state);
-const sourceScope=e=>e.recording_id||'notes';
-const inScope=(item,scope)=>!scope || item.evidence.some(e=>sourceScope(e)===scope)
-  || (!item.evidence.length && (verifying(item)||item.state==='posted'));
-const button=(action,label,style='meeting-text-button')=>
-  `<button type="button" class="${style}" data-jf="${action}">${label}</button>`;
-const working={post:'Posting…',dismiss:'Dismissing…',check:'Checking…',retry:'Checking…'};
-const heading=(label,count)=>`<h2>${label}${count>1?` <small>${count}</small>`:''}</h2>`;
+const working={post:'Posting…',dismiss:'Dismissing…',check:'Checking…',refresh:'Checking…',
+  retry:'Checking…',stop:'Checking…',asked:'Saving…',wrong_ticket:'Saving…'};
 
-function jiraLink(item,comment=false){
-  try{
-    const site=new URL(item.url);
-    if(site.protocol!=='https:')return comment?'':esc(item.key);
-    if(comment && item.comment_url && new URL(item.comment_url).origin===site.origin){
-      return `<a href="${esc(item.comment_url)}" target="_blank" rel="noopener noreferrer" class="jf-comment-link">View comment ↗</a>`;
-    }
-  }catch{return comment?'':esc(item.key);}
-  return comment?'':ticketLink(item,true);
-}
-
-function row(item,ended){
-  const posted=item.state==='posted';
-  const source=item.evidence.length?button('source','View evidence'):'';
-  const meta=`<div class="jf-meta">${jiraLink(item)}<span>${esc(item.status)}</span></div>`;
-  const title=`<p class="jf-title">${esc(item.summary)}</p>`;
-  const id=esc(item.id);
-  if(!ended)return `<article data-jf-id="${id}">${meta}${title}
-    <p class="jf-question">${esc(item.question)}</p>
-    <div class="jf-actions">${button('copy','Copy question')}${source}${button('dismiss','Dismiss')}</div></article>`;
-  const action=posted?jiraLink(item,true):verifying(item)?button('check','Check delivery','btn'):button('review','Review update','btn');
-  const message=posted?'Comment posted':item.message||(verifying(item)?'Delivery unconfirmed.':item.state==='failed'?'Comment not posted.':'');
-  return `<article data-jf-id="${id}"><div class="jf-content">
-    ${meta}${title}${!posted&&item.update?`<p class="jf-preview">${esc(item.update)}</p>`:''}
-    <div class="jf-actions">${message?`<span class="${posted?'jf-posted':'jf-warning'}">${esc(message)}</span>`:''}${source}</div>
-    </div>${action}</article>`;
-}
-
-export function followupContent(data,ended,scope){
-  if(!data || data.phase==='disabled')return {live:'',summary:''};
-  const items=(data.items||[]).filter(item=>ended?verifying(item)||item.state==='posted'||(retryable(item)&&item.update):
-    item.state==='suggested'&&item.question);
-  const error=data.phase==='error'?`<div class="jf-error" role="status">${esc(data.error||'Jira follow-ups are unavailable.')} ${button('retry','Try again')}</div>`:'';
-  if(!ended){
-    const more=items.length>1?`<details><summary>More follow-ups · ${items.length-1}</summary>${items.slice(1).map(i=>row(i,false)).join('')}</details>`:'';
-    const content=items.length?row(items[0],false)+more:'';
-    return {live:content||error?heading('Jira follow-up',items.length)+content+error:'',summary:''};
-  }
-  const pending=items.filter(i=>i.state!=='posted');
-  const target=pending.find(i=>inScope(i,scope))||pending[0];
-  const selected=items.filter(i=>inScope(i,scope));
-  const summary=selected.length||error?heading('Jira updates',selected.length)+selected.map(i=>row(i,true)).join('')+error:'';
-  return {summary,live:target?button('summary',`Review Jira updates · ${pending.length}`,'btn'):'',
-    recording:target && (scope&&inScope(target,scope)?scope:sourceScope(target.evidence[0]||{}))};
-}
-
-export function reviewContent(item,text){
-  const verify=verifying(item);
-  return `<header class="ar-head"><div><p>Jira · ${esc(item.key)}</p>
-    <h2 id="jf-review-title" tabindex="-1">${verify?'Check delivery':'Review Jira update'}</h2></div>
-    <button type="button" aria-label="Close review" data-jf="close">×</button></header>
-    <div class="ar-body"><div class="ar-line">${jiraLink(item)}<span>${esc(item.status)}</span></div>
-    <h3>${esc(item.summary)}</h3>
-    <div class="form-field"><label for="jf-comment">Comment</label>
-    <textarea id="jf-comment" rows="6" maxlength="2000" aria-describedby="jf-visibility" ${verify?'readonly':'required'}>${esc(text)}</textarea>
-    <small id="jf-visibility">Visible to everyone who can view ${esc(item.key)} in Jira.</small></div>
-    ${item.evidence.length?evidence(item):''}</div>
-    <footer class="ar-footer" aria-live="polite"><p class="meeting-warning" role="alert">${esc(item.message||(verify?'Delivery unconfirmed. Check before continuing.':''))}</p>
-    <div>${verify?button('close','Close','btn subtle')+button('check','Check delivery','btn primary'):
-      button('dismiss','Dismiss','btn subtle')+button('post','Post comment','btn primary')}</div></footer>`;
-}
-
-export function mountJiraFollowups(liveRoot,summaryRoot,{api,base,showSource,toast,getScope,openSummary,refresh}){
+export function mountJiraFollowups(liveRoot,summaryRoot,{
+  api,base,ownerId,showSource,toast,refresh,recordingLabel,onCount=()=>{},reviewGroup,mobile,trigger
+}){
   const roots=[liveRoot,summaryRoot], path=base+'/jira/followups';
   const panel=document.createElement('dialog');
   panel.className='action-review-sheet jf-review';
   panel.setAttribute('aria-labelledby','jf-review-title');
   document.body.append(panel);
-  const drafts=new Map(), latest=new Map();
-  let data,ended=false,recording,review=null,disposed=false,busy=null;
+  const drafts=commentDrafts(ownerId,base), latest=new Map();
+  let data,ended=false,actions=[],review=null,disposed=false,busy=null,origins=false,waiting=false;
   const find=id=>data?.items.find(i=>i.id===id);
+  const confirmed=()=>panel.querySelector('[data-checked]')?.checked;
+  const reviewed=()=>panel.querySelector('[data-reviewed]')?.checked!==false;
   function paint(root,html){
     root.hidden=!html;
     if(root._jiraHTML===html)return;
     const focus=root.contains(document.activeElement)?document.activeElement:null;
-    const id=focus?.closest('[data-jf-id]')?.dataset.jfId;
-    const expanded=root.querySelector('details')?.open;
+    const rowSelector='[data-jf-id],[data-jf-action-id]';
+    const rowId=row=>row?.dataset.jfId||row?.dataset.jfActionId;
+    const id=rowId(focus?.closest(rowSelector));
+    const sections=[':scope > details:not([class])','.jf-receipts','.jf-overflow'];
+    const expanded=sections.filter(selector=>root.querySelector(selector)?.open);
     root.innerHTML=html;
     root._jiraHTML=html;
-    const extra=root.querySelector('details');
-    if(extra&&expanded)extra.open=true;
+    for(const selector of expanded){
+      const extra=root.querySelector(selector);
+      if(extra)extra.open=true;
+    }
     if(focus){
-      const next=[...root.querySelectorAll('[data-jf-id]')].find(r=>r.dataset.jfId===id);
+      const next=[...root.querySelectorAll(rowSelector)].find(r=>rowId(r)===id);
       const action=focus.dataset.jf;
       const target=action?next?.querySelector(`[data-jf="${action}"]`):next?.querySelector('a');
-      (target||next?.querySelector('a')||root.querySelector('summary,button,a'))?.focus({preventScroll:true});
+      const option=focus.closest('.jf-options,.jf-exclude');
+      const fallback=option?next?.querySelector('.jf-options summary'):target;
+      (fallback||next?.querySelector('a')||root.querySelector('summary,button,a'))?.focus({preventScroll:true});
     }
   }
   function lock(){
     for(const root of [...roots,panel]){
       root.setAttribute('aria-busy',String(!!busy));
       for(const b of root.querySelectorAll('button[data-jf]')){
-        b.disabled=!!busy;
+        b.disabled=!!busy||(['retry','stop'].includes(b.dataset.jf)&&!confirmed());
         if(busy?.action===b.dataset.jf && (root===panel||busy.id===b.closest('[data-jf-id]')?.dataset.jfId)){
-          b.dataset.original??=b.textContent;
+          b.dataset.original??=b.innerHTML;
           b.textContent=working[busy.action];
         }else if(b.dataset.original){
-          b.textContent=b.dataset.original;
+          b.innerHTML=b.dataset.original;
           delete b.dataset.original;
         }
       }
@@ -117,46 +61,71 @@ export function mountJiraFollowups(liveRoot,summaryRoot,{api,base,showSource,toa
     if(field){
       field.disabled=!!busy;
       const submit=panel.querySelector('[data-jf="post"]');
-      if(submit)submit.disabled=!!busy||!field.value.trim()||field.value.length>2000;
+      if(submit)submit.disabled=!!busy||!reviewed()||!field.value.trim()||field.value.length>2000;
     }
   }
   function draw(){
-    const content=followupContent(data,ended,getScope());
-    recording=content.recording;
+    const content=followupContent(data,ended,actions,origins?recordingLabel:null,drafts.get);
     paint(liveRoot,content.live);
     paint(summaryRoot,content.summary);
+    if(trigger){
+      trigger.hidden=!content.live;
+      trigger.textContent=content.questions?`${content.questions} follow-up${content.questions===1?'':'s'}`:'Check Jira';
+      if(!content.live&&mobile.open)mobile.close();
+    }
+    onCount(content.pending);
     lock();
   }
   function close(){
     const id=review?.id;
     review=null;
+    waiting=false;
     panel.close();
     panel.innerHTML='';
+    if(id)draw();
     const row=[...summaryRoot.querySelectorAll('[data-jf-id]')].find(r=>r.dataset.jfId===id);
-    (row?.querySelector('[data-jf="review"],[data-jf="check"]')||row?.querySelector('a'))?.focus({preventScroll:true});
+    (row?.querySelector('button[data-jf="review"],a')||summaryRoot.querySelector('button,summary'))?.focus({preventScroll:true});
   }
   function showReview(item){
     review=item;
-    const draft=drafts.get(item.id);
-    const text=draft?.revision===item.revision?draft.text:item.update;
-    panel.innerHTML=reviewContent(item,text);
+    waiting=false;
+    const draft=verifying(item)?null:drafts.get(item);
+    const pending=actions.length+data.items.filter(isPending).length;
+    panel.innerHTML=reviewContent(item,draft?.text??item.update,!!draft&&draft.revision!==item.revision,pending);
     if(!panel.open)panel.showModal();
     panel.querySelector('h2').focus({preventScroll:true});
     lock();
   }
+  function keepDraft(){
+    const draft=drafts.get(review);
+    if(!draft){close();return;}
+    // A ticket may have closed or lost its source. Do not leave stale write controls active.
+    waiting=true;
+    panel.innerHTML=`<header class="ar-head"><h2 id="jf-review-title" tabindex="-1">Suggestion changed</h2>
+      <button type="button" aria-label="Close review" data-jf="close">×</button></header>
+      <div class="ar-body"><p role="status">This version can no longer be posted. You can still copy your draft.</p>
+      <textarea readonly aria-label="Your draft">${esc(draft.text)}</textarea></div>
+      <footer class="ar-footer"><div>${button('close','Close','btn')}</div></footer>`;
+    panel.querySelector('h2').focus({preventScroll:true});
+  }
   function validateReview(){
-    if(review&&!busy){
-      const item=find(review.id);
-      if(!ended||!item||item.revision!==review.revision||item.state!==review.state||
-          item.url!==review.url||data.phase==='disabled'||!inScope(item,getScope())){
-        close();
-        toast('Jira follow-ups changed. Review the latest details.');
-      }
+    if(!review||busy)return;
+    const item=find(review.id);
+    if(!ended||!item||item.url!==review.url||data.phase==='disabled'){
+      if(!waiting)keepDraft();
+    }else if(item.state==='posted' && (verifying(review)||drafts.get(review)?.text.trim()===item.update)){
+      // A meeting refresh can deliver the receipt after the POST response was lost.
+      accept(item);
+    }else if(item.revision!==review.revision||item.state!==review.state||item.blocked!==review.blocked||
+             item.can_retry!==review.can_retry||item.checked!==review.checked){
+      if(isPending(item))showReview(item);
+      else if(!waiting)keepDraft();
     }
   }
   function render(meeting){
     if(disposed)return;
     ended=meeting.status==='ended';
+    origins=meeting.recordings?.length>1||meeting.recordings?.length&&meeting.utterances?.some(u=>!u.recording_id);
     const next=meeting.jira_followups;
     // A meeting refresh can begin before a comment or dismissal completes.
     data=next&&{...next,items:(next.items||[]).map(item=>{
@@ -168,22 +137,36 @@ export function mountJiraFollowups(liveRoot,summaryRoot,{api,base,showSource,toa
     draw();
     validateReview();
   }
+  function nextReview(){
+    const next=data?.items.find(verifying)||(!actions.some(a=>a.status!=='ready')&&data?.items.find(isPending));
+    if(next){showReview(next);return;}
+    close();
+    summaryRoot.querySelector('[data-jf="verify_actions"],[data-jf="actions"]')?.click();
+  }
   function accept(result,text){
     const current=find(result.id);
     if(!current||current.revision>result.revision)return;
     latest.set(result.id,result);
     data.items=data.items.map(i=>i.id===result.id?result:i);
     if(result.state==='failed'||verifying(result)){
-      const previous=drafts.get(result.id);
-      const retained=text??(previous?.revision===current.revision?previous.text:null);
-      if(retained)drafts.set(result.id,{revision:result.revision,text:retained});
+      if(result.state==='failed')drafts.save(result,text??result.update);
       if(panel.open)showReview(result);
       else if(result.message)toast(result.message);
+      return;
+    }
+    drafts.save(result,null);
+    draw();
+    const message=({posted:`Comment posted to ${result.key}.`,asked:'Marked as asked.',
+      wrong_ticket:'Ticket excluded from this meeting’s follow-ups.',stopped:'Delivery tracking stopped.'})[result.state]||'Suggestion dismissed.';
+    if(panel.open&&(data.items.some(isPending)||actions.length)){
+      review=null;
+      panel.innerHTML=`<header class="ar-head"><h2 id="jf-review-title" tabindex="-1">${esc(message)}</h2></header>
+        <div class="ar-body">${result.state==='posted'?jiraLink(result,true):''}</div>
+        <footer class="ar-footer"><div>${button('close','Done','btn subtle')}${button('next','Review next item','btn primary')}</div></footer>`;
+      panel.querySelector('h2').focus({preventScroll:true});
     }else{
-      drafts.delete(result.id);
-      draw();
       if(panel.open)close();
-      toast(result.state==='posted'?`Comment posted to ${result.key}.`:'Suggestion dismissed.');
+      toast(message);
     }
   }
   async function reload(){
@@ -191,44 +174,66 @@ export function mountJiraFollowups(liveRoot,summaryRoot,{api,base,showSource,toa
     catch{if(!disposed)toast('Could not refresh the meeting. Check the latest status before continuing.');}
   }
   function warn(message){
-    if(panel.open)panel.querySelector('[role="alert"]').textContent=message;
+    const alert=panel.querySelector('[role="alert"]');
+    if(panel.open&&alert)alert.textContent=message;
     else toast(message);
   }
-  async function perform(action,item){
+  async function perform(action,item,el){
     if(busy||disposed)return;
-    if(action==='summary'){openSummary(recording);return;}
+    if(action==='close'){close();return;}
+    if(action==='next'){nextReview();return;}
+    if(action==='actions'||action==='verify_actions'){
+      const selected=el.closest('[data-jf-action-id]').dataset.jfActionId;
+      const ids=actions.filter(a=>(a.status==='ready')===(action==='actions')).map(a=>a.id);
+      if(ids.includes(selected))reviewGroup(ids,el,selected,action==='verify_actions');
+      return;
+    }
     if(action==='source'){
+      if(mobile?.open)mobile.close();
       showSource({text:ended?item.update||item.summary:item.question,evidence_ids:item.evidence.map(e=>e.utterance_id)});
       return;
     }
-    if(action==='copy'){
+    if(action==='copy'&&!item.blocked){
       try{await navigator.clipboard.writeText(item.question);if(!disposed)toast('Question copied.');}
       catch{if(!disposed)toast('Select the question and copy it manually.');}
       return;
     }
     if(action==='review'){showReview(item);return;}
-    if(action==='close'){close();return;}
-    if(action==='post'&&(!review||!ended||!retryable(item)))return;
+    if(action==='latest'){
+      drafts.save(item,null);showReview(item);panel.querySelector('textarea').focus();return;
+    }
+    if(action==='post'&&(!review||waiting||!ended||!retryable(item)||item.blocked||!reviewed()))return;
     if(action==='check'&&!verifying(item))return;
+    const recovery=action==='retry'||action==='stop';
+    if(recovery&&(!item.checked||!confirmed()||(action==='retry'&&item.can_retry===false)))return;
     if(action==='dismiss'&&!retryable(item))return;
+    if(action==='exclude'||action==='cancel'){
+      const row=el.closest('[data-jf-id]'),confirm=row.querySelector('.jf-exclude');
+      confirm.hidden=action==='cancel';
+      row.querySelector(confirm.hidden?'.jf-options summary':'[data-jf="cancel"]').focus();
+      return;
+    }
     const text=action==='post'?panel.querySelector('textarea').value.trim():null;
     if(action==='post'&&(!text||text.length>2000))return;
     busy={action,id:item?.id};
     lock();
     try{
-      if(action==='retry'){
+      if(action==='refresh'){
         await api(path+'/check','POST');
         if(!disposed)toast('Checking Jira follow-ups…');
       }else{
         const result=await api(path+'/'+encodeURIComponent(item.id),'POST',
-          {action,revision:item.revision,...(text?{text}:{})});
+          {action,revision:item.revision,...(text?{text}:{}),...(recovery?{confirmed:true}:{})});
         if(!disposed)accept(result,text);
       }
     }catch(e){
       if(disposed)return;
       if(e.status===409){
         if(action==='check'&&item.lostResponse)latest.delete(item.id);
-        if(panel.open)close();
+        if(panel.open){
+          if(action==='post')keepDraft();
+          else close();
+        }
         toast('Jira follow-ups changed. Review the latest details.');
       }else if(action==='post'&&(!e.status||e.status>=500)){
         accept({...item,state:'uncertain',update:text,lostResponse:true,
@@ -241,24 +246,70 @@ export function mountJiraFollowups(liveRoot,summaryRoot,{api,base,showSource,toa
   }
   function click(e){
     const button=e.target.closest('button[data-jf]');
-    if(!button||button.disabled||disposed)return;
+    if(!button)return;
     const item=panel.contains(button)?review:find(button.closest('[data-jf-id]')?.dataset.jfId);
-    if(!item&&!['retry','summary'].includes(button.dataset.jf))return;
-    perform(button.dataset.jf,item);
+    if(!item&&!['refresh','actions','verify_actions','next','close'].includes(button.dataset.jf))return;
+    const options=button.closest('.jf-options');
+    if(options?.open){
+      options.open=false;
+      options.querySelector('summary').focus();
+    }
+    perform(button.dataset.jf,item,button);
   }
+  function closeOptions(e){
+    const options=liveRoot.querySelector('.jf-options[open]');
+    if(!options||options.contains(e.target))return;
+    options.open=false;
+  }
+  liveRoot.onkeydown=e=>{
+    if(e.key!=='Escape'||busy)return;
+    const options=liveRoot.querySelector('.jf-options[open]');
+    const cancel=liveRoot.querySelector('.jf-exclude:not([hidden]) [data-jf="cancel"]');
+    if(!options&&!cancel)return;
+    e.preventDefault();
+    e.stopPropagation();
+    if(options){options.open=false;options.querySelector('summary').focus();}
+    else cancel.click();
+  };
+  document.addEventListener('pointerdown',closeOptions);
+  document.addEventListener('focusin',closeOptions);
   for(const root of [...roots,panel])root.onclick=click;
   panel.oninput=e=>{
-    if(review&&e.target.matches('textarea')){
-      drafts.set(review.id,{revision:review.revision,text:e.target.value});
-      lock();
+    if(review&&e.target.matches('textarea')&&!waiting&&!verifying(review)){
+      drafts.save(review,e.target.value,drafts.get(review)?.revision);
     }
+    lock();
   };
   panel.oncancel=e=>{e.preventDefault();if(!busy)close();};
-  return {render,dispose(){
+  if(mobile){
+    const home=liveRoot.parentNode, sibling=liveRoot.nextSibling;
+    trigger.onclick=()=>{
+      mobile.append(liveRoot);
+      mobile.showModal();
+    };
+    mobile.onclick=e=>{if(e.target.closest('[data-close-questions]'))mobile.close();};
+    mobile.onclose=()=>{
+      const options=liveRoot.querySelector('.jf-options[open]');
+      if(options)options.open=false;
+      home.insertBefore(liveRoot,sibling);
+      if(!trigger.hidden)trigger.focus({preventScroll:true});
+    };
+  }
+  return {render,setActions(rows){
+    actions=rows.filter(row=>['ready','uncertain','sending'].includes(row.status));
+    draw();
+  },dispose(){
     disposed=true;
+    document.removeEventListener('pointerdown',closeOptions);
+    document.removeEventListener('focusin',closeOptions);
+    liveRoot.onkeydown=null;
+    if(mobile){
+      trigger.onclick=mobile.onclose=mobile.onclick=null;
+      mobile.close();
+    }
     for(const root of [...roots,panel])root.onclick=null;
     panel.oncancel=panel.oninput=null;
     panel.close();panel.remove();
-    latest.clear();drafts.clear();
+    latest.clear();
   }};
 }

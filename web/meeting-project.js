@@ -1,4 +1,4 @@
-import {mountRecapPicker, recapPickerHTML} from './meeting-series.js?v=meeting-layout-1';
+import {jiraSourcesHTML, mountJiraSources, mountRecapPicker, recapPickerHTML} from './meeting-series.js?v=jira-review-2';
 
 const esc = (v='') => String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const available = m => m.visibility === 'shareable' && !m.audiences.length && (!m.expires_at || m.expires_at > Date.now()/1000);
@@ -21,7 +21,7 @@ export function newProjectMeeting({api,openDialog,field,projects,projectId=null,
       </div></div>`;
   const goal=field('goal','Meeting goal','','text','maxlength="2000"');
   const goalField=`<details id="new-meeting-goal" ${previous?'':'hidden'}><summary>Meeting goal (optional)</summary>${goal}</details>`;
-  const body=`<div class="recap-basics">${title}${project}</div>${goalField}
+  const body=`<div class="recap-basics">${title}${project}</div>${goalField}${jiraSourcesHTML}
     <label class="recap-option"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v5h5M3 9a9 9 0 1 1 1 8M12 7v5l3 2"/></svg>
       Include an opening recap<input type="checkbox" role="switch" id="include-recap" aria-controls="opening-sources" ${previous?'checked':''}></label>
     <div id="opening-sources" ${previous?'':'hidden'}>${recapPickerHTML}</div>`;
@@ -30,9 +30,16 @@ export function newProjectMeeting({api,openDialog,field,projects,projectId=null,
     const data={title:fd.get('title'),project_id:creating?null:choice||null,goal:previous||choice?fd.get('goal'):''};
     if(previous)data.previous_id=previous.id;
     if(creating)data.new_project={name:fd.get('project_name').trim()};
-    onCreate(await picker.save(choice => api('/meetings','POST',{...data,...choice})));
+    const jira_source_meeting_ids=jira.selection();
+    try {
+      onCreate(await picker.save(choice => api('/meetings','POST',{...data,...choice,jira_source_meeting_ids})));
+    } catch (error) {
+      if(error.status===409 && jira_source_meeting_ids.length)await jira.refresh();
+      throw error;
+    }
   },previous?'Continue meeting':'Create meeting',{className:'recap-dialog meeting-create'});
   const picker=mountRecapPicker(modal,{api,previousId:previous?.id});
+  const jira=mountJiraSources(modal,{api,previousId:previous?.id});
   const toggle=modal.querySelector('#include-recap'),sources=modal.querySelector('#opening-sources');
   function syncRecap(){
     sources.hidden=!toggle.checked;
@@ -40,7 +47,7 @@ export function newProjectMeeting({api,openDialog,field,projects,projectId=null,
     else picker.disable();
   }
   toggle.onchange=syncRecap;
-  if(previous){syncRecap();return modal;}
+  if(previous){jira.load();syncRecap();return modal;}
 
   const select=modal.querySelector('#new-project'),name=modal.querySelector('#new-project-name');
   const conflict=modal.querySelector('#existing-project');
@@ -63,6 +70,7 @@ export function newProjectMeeting({api,openDialog,field,projects,projectId=null,
     modal.querySelector('#inline-project').hidden=!creating;
     name.disabled=!creating;
     modal.querySelector('#new-meeting-goal').hidden=!select.value;
+    jira.load(creating?null:select.value);
     syncRecap();
     if(creating){validateName();name.focus();}
   }

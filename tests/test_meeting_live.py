@@ -7,7 +7,7 @@ import pytest
 import uvicorn
 
 from echooo import database as db
-from echooo.meeting_live import TranscriptFeed, TranscriptWriter, join_words
+from echooo.meeting_live import TranscriptFeed, TranscriptWriter, join_words, segments
 from echooo.meeting_transcription import reconcile_passages
 from echooo.models import STTEvent, STTEventType
 from test_product import app, client
@@ -25,6 +25,101 @@ def final(label='PENDING', turn=0, words=None, text='你好 Echooo。'):
     return STTEvent(type=STTEventType.FINAL, transcript=text,
         raw={'turn_order': turn, 'speaker_label': label, 'words': words or [
             {'text': '你好', 'start': 0, 'end': 600}, {'text': 'Echooo。', 'start': 600, 'end': 1500}]})
+
+
+def brief_change():
+    return [
+        dict(text='We can', start=0, end=1200, speaker='A', speaker_confidence=.92),
+        dict(text='still', start=1240, end=1640, speaker='B', speaker_confidence=.54),
+        dict(text='ship today.', start=1700, end=2950, speaker='A', speaker_confidence=.94),
+    ]
+
+
+def test_brief_weak_speaker_change_keeps_final_text_anchors_and_raw_labels(client, app):
+    meeting, rec, writer = setup_writer(client, app)
+    words = brief_change()
+    text = 'We can still ship today.'
+    rows = writer.consume(final('A', words=words, text=text), 250, 1, 3500)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row['speaker'].startswith('Speaker A')
+    assert (row['start_ms'], row['end_ms'], row['content']) == (250, 3200, text)
+    with app.state.store.scope(meeting['owner_id']) as r:
+        source, = r.list(db.utterance_sources, db.utterance_sources.c.recording_id == rec['id'])
+        assert source['state']['words'][1] == {**words[1], 'start': 1490, 'end': 1890}
+    revision = {'turn_order': 0, 'speaker_label': 'A', 'words': words}
+    assert writer.revise([revision], 1) == []
+    words[1]['speaker_confidence'] = .97
+    changed = writer.revise([revision], 1)
+    assert len(changed) == 3 and changed[0]['id'] == row['id']
+    assert changed[1]['speaker'].startswith('Speaker B')
+
+
+@pytest.mark.parametrize('changes', [
+    {'speaker_confidence': .88, 'confidence': .01}, {'speaker_confidence': None},
+    {'speaker_confidence': 0}, {'speaker_confidence': '0.1'},
+    {'word_is_final': False},
+    {'start': 1350}, {'start': 1190}, {'end': 1500},
+    {'speaker': 'PENDING'}, {'speaker': 'UNKNOWN'}, {'speaker': None},
+])
+def test_short_interjections_pauses_overlap_and_unknowns_are_not_smoothed(changes):
+    words = brief_change()
+    words[1].update(changes)
+    assert len(segments(words, 'A')) == 3
+
+
+def test_unscored_switch_requires_tight_continuity_and_a_dominant_turn_label():
+    words = [dict(text='我们决定', start=0, end=950, speaker='A'),
+             dict(text='周五', start=950, end=1300, speaker='B'),
+             dict(text='上线。', start=1300, end=2000, speaker='A')]
+    assert segments(words, 'A') == [('A', words)]
+    assert len(segments(words, 'B')) == len(segments(words, None)) == 3
+    assert len(segments([{'text': '...','start': 0, 'end': 950}, *words[1:]], 'A')) == 3
+    words[1]['start'] += 50
+    assert len(segments(words, 'A')) == 3
+
+
+def test_repeated_weak_interjection_and_multiword_change(client, app):
+    _, _, writer = setup_writer(client, app)
+    first, middle, last = brief_change()
+    words = [first, {**middle, 'text': 'do', 'end': 1400},
+             {**middle, 'text': 'it', 'start': 1400}, last]
+    def turn(order):
+        return final('A', turn=order, words=words, text='We can do it. Ship today.')
+    assert len(writer.consume(turn(0), 0, 1, 3000)) == 1
+    rows = writer.consume(turn(1), 3000, 1, 6000)
+    assert len(rows) == 3 and rows[1]['speaker'].startswith('Speaker B')
+    assert rows[1]['content'] == 'do it'
+    words[2]['speaker_confidence'] = .98
+    assert len(segments(words, 'A')) == 3
+
+
+def test_previous_participant_is_protected_only_in_its_connection(client, app):
+    _, _, writer = setup_writer(client, app)
+    writer.consume(final('B'), 0, 1, 1500)
+    turn = final('A', turn=1, words=brief_change(), text='We can still ship today.')
+    assert len(writer.consume(turn, 1500, 1, 4500)) == 3
+    reconnected = writer.consume(turn, 4500, 2, 7500)
+    assert len(reconnected) == 1 and 'connection 2' in reconnected[0]['speaker']
+
+
+@pytest.mark.parametrize('returning', [False, True])
+def test_batch_uses_relative_evidence_within_live_turn_and_protects_returning_speakers(client, app, returning):
+    meeting, rec, writer = setup_writer(client, app)
+    row, = writer.consume(final('C', words=[dict(text='Draft', start=0, end=3000)], text='Draft'), 0, 1, 3000)
+    words = brief_change()
+    words[1].update(start=1200, end=1700)
+    result = {'utterances': [{'speaker': w['speaker'], 'words': [w]} for w in words]}
+    if returning:
+        result['utterances'].append({'speaker': 'B', 'words': [dict(text='Next', start=4000, end=4900)]})
+    with app.state.store.scope(meeting['owner_id']) as r:
+        existing = [row]
+        reconcile_passages(r, result, existing, rec['id'])
+        assert [u['speaker'].split()[1] for u in existing] == (['A', 'B', 'A'] if returning else ['A'])
+        if not returning:
+            assert row['content'] == 'We can still ship today.'
+            assert r.list(db.utterance_sources)[0]['state']['words'][1]['speaker'] == 'B'
+        assert reconcile_passages(r, result, existing, rec['id']) == []
 
 
 def test_word_speakers_split_turn_and_revision_preserves_ids_and_edits(client, app):

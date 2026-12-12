@@ -63,16 +63,19 @@ async def test_live_reconnect_offset_and_repeated_turn_order_are_session_local(m
         events.append((event, offset, session))
     async def state(phase, message):
         states.append(phase)
+        if phase == 'reconnecting':
+            # A frame arriving as soon as reconnect starts belongs to the next
+            # session. The old sender must not consume it under its speaker IDs.
+            live.feed(bytes(3200), 22 * 60 * 16000)
     live = LiveTranscription(Provider, 16000, event, state)
     live.start()
-    live.feed(bytes(3200), 1600)
-    await eventually(lambda: len(events) >= 1)
-    await providers[0].queue.put(STTEvent(type=STTEventType.ERROR))
-    await eventually(lambda: 'reconnecting' in states)
-    # 22 minutes of saved audio elapsed, independently of the failed STT session.
-    live.feed(bytes(3200), 22 * 60 * 16000)
-    await eventually(lambda: len(providers) == 2 and len(events) >= 2)
-    await live.finish()
+    try:
+        live.feed(bytes(3200), 1600)
+        await eventually(lambda: len(events) >= 1)
+        await providers[0].queue.put(STTEvent(type=STTEventType.ERROR))
+        await eventually(lambda: len(providers) == 2 and len(events) >= 2)
+    finally:
+        await live.finish()
     assert events[0][1:] == (0, 1)
     assert events[1][1:] == (1319900, 2)
     assert events[-1][0].transcript == 'Last phrase'
@@ -201,7 +204,8 @@ async def test_22_minute_audio_stream_and_final_tail_are_not_truncated():
 
 
 @pytest.mark.asyncio
-async def test_batch_api_upload_contract_and_polling(monkeypatch):
+@pytest.mark.parametrize('single_speaker', [False, True])
+async def test_batch_api_upload_contract_and_polling(single_speaker):
     import httpx,json
     from echooo.config import Settings
     from echooo.meeting_transcription import BatchTranscriber
@@ -214,7 +218,11 @@ async def test_batch_api_upload_contract_and_polling(monkeypatch):
             return httpx.Response(200,json={'upload_url':'https://example.test/audio'})
         if request.method=='POST':
             payload=json.loads(request.content)
-            assert payload['speaker_labels'] and payload['language_detection']
+            assert payload['speaker_labels'] is not single_speaker and payload['language_detection']
+            if single_speaker:
+                assert 'speaker_options' not in payload
+            else:
+                assert payload['speaker_options'] == {'include_speaker_confidence': True}
             assert payload['speech_models']==['assemblyai-stt-3-7','universal-2']
             assert not payload['disfluencies']
             assert 'language_code' not in payload and 'language_codes' not in payload
@@ -222,7 +230,7 @@ async def test_batch_api_upload_contract_and_polling(monkeypatch):
         return httpx.Response(200,json={'status':'completed','text':'','words':[]})
     provider=BatchTranscriber(Settings(assemblyai_api_key='test'))
     provider.client=lambda:httpx.AsyncClient(base_url='https://example.test',transport=httpx.MockTransport(handler))
-    assert await provider.submit(bytes(200000))=='job'
+    assert await provider.submit(bytes(200000),single_speaker=single_speaker)=='job'
     assert (await provider.result('job'))['status']=='completed'
     await provider.delete('job')
     assert [r.method for r in requests]==['POST','POST','GET','DELETE']

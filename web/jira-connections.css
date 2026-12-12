@@ -1,0 +1,71 @@
+/* Jira connection and project destinations */
+.jc {max-width:970px;overflow-wrap:anywhere}
+:is(.jc,.jc-dialog) [hidden] {display:none!important}
+.jc h2 {font-size:18px;letter-spacing:-.025em;line-height:1.4;font-weight:610}
+.jc :is(h2,p,ul),.jc-dialog :is(p,dl,dd) {margin:0}
+.jc-account,.jc-bind-head,.jc-actions,.jc-title,.jc-notice {
+  display:flex;align-items:center;flex-wrap:wrap;gap:10px;
+}
+.jc-account,.jc-bind-head {justify-content:space-between;gap:16px}
+.jc-account {padding:21px 23px;border:1px solid var(--line);border-radius:14px;background:var(--panel)}
+.jc-account>div:first-child {min-width:min(250px,100%);flex:1}
+.jc-account p,.jc-empty,.jc-dialog .jc-notice,.jc-compare p {color:var(--muted);font-size:14px}
+.jc-account p {margin-top:5px}
+.jc-account small,.jc-target small,.jc-compare small {display:block;color:var(--muted);font-size:13px}
+.jc-state {
+  display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:570;
+  color:var(--muted);background:var(--soft);padding:2px 9px;border-radius:14px
+}
+.jc-state::before {content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.jc-state.is-ok,.jc p.jc-result {color:var(--accent)}
+.jc-state.is-ok {background:color-mix(in srgb,var(--accent) 9%,var(--panel))}
+.jc-state.is-error {background:color-mix(in srgb,var(--danger) 8%,var(--panel))}
+.jc-state.is-error,.jc p.jc-result.is-error,.jc #jira-error {color:var(--danger)}
+.jc #jira-error {margin-top:14px}
+.jc-actions {gap:6px}
+.jc .btn {min-height:40px;padding:8px 13px}
+.jc-bind-head {margin-top:34px;margin-bottom:10px}
+.jc-bind-list {padding:0;list-style:none;border-top:1px solid var(--line)}
+.jc-binding {
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) auto;
+  align-items:center;gap:18px;padding:16px 0;border-bottom:1px solid var(--line)
+}
+.jc-binding strong,.jc-domain {font-size:15px;font-weight:580;line-height:1.45}
+.jc a,.jc-dialog a {color:var(--accent);font-weight:530;text-decoration:none}
+.jc strong a {color:inherit;font-weight:inherit}
+.jc a:hover,.jc-dialog a:hover {text-decoration:underline;text-underline-offset:3px}
+.jc-target,.jc-dialog {font-size:14px}
+:is(.jc,.jc-dialog) a svg {
+  display:inline-block;width:14px;height:14px;vertical-align:-2px;stroke:currentColor;stroke-width:2;
+  fill:none;stroke-linecap:round;stroke-linejoin:round;margin-left:3px
+}
+.jc-dialog {max-width:490px;overflow-wrap:anywhere}
+.jc-dialog .dialog-body {padding-block:18px}
+.jc-dialog .form-field {margin-bottom:14px}
+.jc-dialog .form-field:has(#jira-type) {margin-bottom:0}
+.jc-dialog .jc-domain {margin-bottom:16px}
+.jc-dialog :is(.jc-notice:not(:has(p:empty)),.jc-compare,[data-refresh]) {margin-top:15px}
+.jc-dialog .jc-compare {padding:13px 15px;background:var(--soft);border-radius:10px}
+.jc-compare dl {display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px 14px;line-height:1.45}
+.jc-compare dt {color:var(--muted);font-size:13px}
+.jc-compare dd {font-weight:570}
+.jc-compare small {font-weight:400}
+.jc-compare p {margin-top:11px;border-top:1px solid var(--line);padding-top:9px;font-size:13px}
+.jc-dialog.jc-danger .btn.primary {background:var(--danger);border-color:var(--danger);color:var(--panel)}
+@media(max-width:850px) {
+  .jc-account {padding:16px}
+  .jc-binding {grid-template-columns:minmax(0,1fr) auto;gap:5px 14px}
+  .jc-target {grid-column:1}
+  .jc-binding .jc-actions {grid-area:1/2/3/3}
+}
+@media(max-width:550px) {
+  .jc .btn {min-height:44px;padding-inline:12px}
+  .jc-account {display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+  .jc-account .jc-actions .btn {flex:1}
+  .jc-account .jc-actions .btn.primary {order:-1;flex-basis:100%}
+  .jc-bind-head {margin-top:25px;gap:8px}
+  .jc-binding {display:flex;flex-direction:column;align-items:stretch}
+  .jc-binding .jc-actions {margin-top:6px}
+  .jc-binding .btn {flex:1}
+  .jc-dialog .dialog-body,.jc-dialog .dialog-footer {padding-inline:17px}
+}

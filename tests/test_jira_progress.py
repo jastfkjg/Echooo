@@ -5,8 +5,9 @@ import httpx
 import pytest
 
 from echooo import assistant_voice, database as db
-from echooo.jira_progress import due_state
-from test_jira import app, client, connect, jira
+from echooo.jira_cloud import issue_snapshot
+from echooo.jira_progress import due_state, opening_report
+from test_jira import app, client, connect, jira, start
 from test_meeting_followups import act, add_item, create, domain, ended, path, view
 from test_multi_owner import other
 from test_opening_recap import preview
@@ -69,6 +70,7 @@ def test_live_categories_dates_and_field_changes_from_confirmation(client, app, 
     assert report['scope'] == followups['jira_scope'] and report['day'] == '2026-12-13'
     assert report['counts'] == dict(total=4, done=1, in_progress=1, todo=1, today=1, overdue=1,
                                     unknown=1, unavailable=0)
+    assert report['change_counts'] == dict(total=4, compared=4, status=3, assignee=1, due=2)
     late, today, unknown, done = report['tickets']
     assert late['key'] == 'DEL-2' and late['due_state'] == 'overdue'
     assert late['previous'] == dict(person='Maya Rahman', due='2026-12-10', status='Backlog')
@@ -106,7 +108,9 @@ def test_series_deduplicates_and_respects_explicit_sources_and_projects(client, 
     assert view(client, third)['jira_scope'] and not reads
     url = path(third)+'/jira/opening'
     assert other.get(url).status_code == 404
-    tickets = client.get(url).json()['tickets']
+    report = client.get(url).json()
+    assert report['change_counts'] == dict(total=1, compared=2, status=1, assignee=0, due=0)
+    tickets = report['tickets']
     assert sorted(reads) == ['7', '9']
     ticket = next(t for t in tickets if t['key']=='DEL-7')
     assert ticket['previous']['status'] == 'Testing' and ticket['source']['id'] == second['id']
@@ -134,6 +138,7 @@ def test_partial_failure_is_not_reported_as_progress_and_recovers(client, app, p
     ticket = jira.items.pop('1')
     report = client.get(url).json()
     assert report['counts']['unavailable'] == 1 and report['counts']['todo'] == 1
+    assert report['change_counts'] == dict(total=0, compared=1, status=0, assignee=0, due=0)
     unavailable, = [t for t in report['tickets'] if t.get('error')]
     assert unavailable['key']=='DEL-1' and 'summary' not in unavailable and 'previous' not in unavailable
     jira.items['1'] = ticket
@@ -141,7 +146,62 @@ def test_partial_failure_is_not_reported_as_progress_and_recovers(client, app, p
     assert not jira.writes
 
 
-def test_unbinding_during_refresh_drops_result(client, app, project, jira):
+def snapshot(**fields):
+    return dict(issue_snapshot(dict(id='1', key='DEL-1', fields={
+        'project': {'id': '100'}, 'summary': 'Report', **fields})), snapshot=True, url='https://jira.test/browse/DEL-1')
+
+
+def comparison(baseline, current):
+    scope = 'scope', {}, [dict(mid='prior', title='Planning', created_at=1, result=baseline)]
+    return opening_report(scope, [current], date(2026, 12, 13))
+
+
+def test_hidden_fields_are_not_assignee_or_due_date_removals_or_new_values():
+    full = snapshot(status=status('Review', 'indeterminate'), duedate='2026-12-10',
+                    assignee={'accountId':'jo', 'displayName':'Jo'})
+    hidden = snapshot(status={}, assignee={})
+    assert set(hidden['unknown_fields']) == {'assignee', 'due', 'status'}
+    cleared = snapshot(status=status('Done', 'done'), duedate=None, assignee=None)
+    assert 'unknown_fields' not in cleared
+    for old, current in [(full, hidden), (hidden, full), ({**full, 'snapshot':False}, cleared),
+                         ({'snapshot':True}, full)]:
+        report = comparison(old, current)
+        assert report['change_counts'] == dict(total=0, compared=0, status=0, assignee=0, due=0)
+        ticket, = report['tickets']
+        assert ticket['previous'] == {} and not ticket['compared']
+    removed = comparison(full, cleared)
+    assert removed['change_counts'] == dict(total=1, compared=1, status=1, assignee=1, due=1)
+    assert removed['tickets'][0]['previous'] == dict(status='Review', person='Jo', due='2026-12-10')
+    assert comparison(cleared, full)['tickets'][0]['previous'] == dict(status='Done', person=None, due=None)
+
+
+def test_compare_by_identity_without_disclosing_account_ids_or_counting_renames():
+    old = snapshot(status={'id':'42', 'name':'Review'}, assignee={'accountId':'old-user', 'displayName':'Jo'},
+                   duedate='2026-12-10')
+    renamed = snapshot(status={'id':'42', 'name':'In review'}, assignee={'accountId':'old-user', 'displayName':'Jo Taylor'},
+                       duedate='2026-12-10')
+    same_name = snapshot(status={'id':'43', 'name':'Review'}, assignee={'accountId':'new-user', 'displayName':'Jo'},
+                         duedate='bad date')
+    unchanged = comparison(old, renamed)
+    assert unchanged['change_counts'] == dict(total=0, compared=1, status=0, assignee=0, due=0)
+    changed = comparison(old, same_name)
+    assert changed['change_counts'] == dict(total=1, compared=1, status=1, assignee=1, due=0)
+    assert changed['tickets'][0]['unknown_fields'] == ['due']
+    assert changed['tickets'][0]['partial'] and changed['tickets'][0]['due'] is None
+    assert changed['token'] == unchanged['token'] and changed['speech'] == unchanged['speech']
+    assert 'old-user' not in str(changed) and 'new-user' not in str(changed)
+
+
+def test_partial_legacy_snapshot_compares_only_known_fields():
+    legacy = {'snapshot':True, 'status':'Open', 'assignee':None, 'person':'Hidden account', 'due':'2026-02-29'}
+    live = snapshot(status={'id':'1', 'name':'Open'}, assignee={'accountId':'new'}, duedate='2026-12-12')
+    assert comparison(legacy, live)['tickets'][0]['previous'] == {}
+    assert comparison({**legacy, 'status':'Closed'}, live)['tickets'][0]['previous'] == {'status':'Closed'}
+    assert comparison({**legacy, 'status':'Status unavailable'}, live)['change_counts']['compared'] == 0
+
+
+@pytest.mark.parametrize('endpoint', ['opening', 'progress', 'people?q=Maya'])
+def test_unbinding_during_refresh_drops_result(client, app, project, jira, endpoint):
     prior = create(client, 'Previous', project)
     link(client, app, jira, prior, 1)
     ended(client, prior)
@@ -151,9 +211,35 @@ def test_unbinding_during_refresh_drops_result(client, app, project, jira):
             r.remove(db.jira_projects, r.list(db.jira_projects)[0]['id'])
         return jira(req)
     app.state.jira.transport = httpx.MockTransport(revoke)
-    response = client.get(path(target)+'/jira/opening')
+    response = client.get(path(target)+'/jira/'+endpoint)
     assert response.status_code == 409 and 'Internal Jira title' not in response.text
     assert view(client, target)['jira_scope'] is None
+
+
+def test_reconnect_invalidates_inflight_ticket_reads_without_losing_links(client, app, project, jira, monkeypatch):
+    prior = create(client, 'Previous', project)
+    link(client, app, jira, prior, 1)
+    ended(client, prior)
+    target = create(client, 'Next', previous_id=prior['id'])
+    url = path(target)+'/jira/opening'
+    original = client.get(url).json()
+    grant = start(client)
+    cloud = app.state.jira
+    read = cloud.issue
+
+    async def reconnect_after_read(who, binding, key):
+        result = await read(who, binding, key)
+        await cloud.complete(who, client.cookies['echooo_owner'], **grant)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud, 'issue', reconnect_after_read)
+        response = client.get(url)
+    assert response.status_code == 409 and 'Internal Jira title' not in response.text
+    refreshed = client.get(url).json()
+    assert refreshed['scope'] == view(client, target)['jira_scope'] != original['scope']
+    assert refreshed['token'] != original['token']
+    assert refreshed['tickets'] == original['tickets']
 
 
 def test_counts_only_reading_requires_current_preview(client, app, project, jira, monkeypatch):

@@ -4,6 +4,101 @@ const date = new Intl.DateTimeFormat('en-US', {year:'numeric', month:'short', da
 const activityDate = m => date.format((m.last_activity_at ?? m.created_at) * 1000);
 const pageSize = 6;
 
+export const jiraSourcesHTML = `<section class="jira-sources" hidden>
+  <label class="recap-option" for="track-jira">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v3a3 3 0 0 0 0 6v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3a3 3 0 0 0 0-6V6a2 2 0 0 1 2-2Zm4 8 2 2 4-4"/></svg>
+    Track previous Jira tickets<input type="checkbox" role="switch" id="track-jira" aria-controls="jira-source-choice" aria-describedby="jira-source-hint">
+  </label>
+  <p id="jira-source-hint" class="muted"></p>
+  <details id="jira-source-choice" hidden><summary></summary>
+    <div class="recap-list">
+      <label class="recap-all"><input type="checkbox"> Select all meetings</label>
+      <div class="recap-rows"></div>
+    </div>
+  </details>
+</section>`;
+
+// Keep the private selection separate from the preview, even when the host edits both.
+export function mountJiraSources(modal, {api, previousId}) {
+  const root = modal.querySelector('.jira-sources'), q = s => root.querySelector(s);
+  const toggle = q('#track-jira'), choice = q('details'), hint = q('#jira-source-hint');
+  const master = q('.recap-all input'), list = q('.recap-rows');
+  let project, version = 0, rows = [], selected = new Set();
+  function update() {
+    const available = rows.filter(row => !row.recording);
+    toggle.disabled = !available.length;
+    hint.textContent = available.length ? 'Private to you. Tickets stay out of the opening recap.'
+      : rows.length ? 'Previous meetings are still recording.' : 'No linked tickets in previous meetings.';
+    choice.hidden = !toggle.checked;
+    master.checked = selected.size > 0 && selected.size === available.length;
+    master.indeterminate = selected.size > 0 && !master.checked;
+    const count = new Set(rows.filter(row => selected.has(row.id)).flatMap(row => row.ticket_keys)).size;
+    q('summary').textContent = count ? `${count} ticket${count===1?'':'s'} from ${selected.size} meeting${selected.size===1?'':'s'}` : 'Choose meetings';
+  }
+  function render() {
+    list.innerHTML = rows.map(row => `<label class="recap-row">
+      <input type="checkbox" value="${esc(row.id)}" ${row.recording?'disabled':''} ${selected.has(row.id)?'checked':''}>
+      <span class="recap-row-body"><span class="recap-row-heading"><strong>${esc(row.title)}</strong><small>${esc(activityDate(row))}</small></span>
+        <span class="recap-example">${row.recording?'<span class="recap-recording">Recording</span>':esc(row.ticket_keys.join(', '))}</span>
+      </span></label>`).join('');
+    update();
+  }
+  async function load(projectId, keep = false) {
+    const turn = ++version;
+    project = projectId;
+    const old = keep ? selected : null;
+    const enabled = keep && toggle.checked;
+    selected = new Set();
+    rows = [];
+    root.hidden = true;
+    toggle.checked = choice.open = false;
+    if (!previousId && !project) return;
+    const params = new URLSearchParams({jira_only:'true', ...(previousId ? {previous_id:previousId} : {project_id:project})});
+    const current = () => turn === version && modal.open && root.isConnected && !modal.querySelector('.dialog-body').inert;
+    try {
+      const options = await api('/meeting-recap-sources?' + params);
+      if (!current() || !options) return;
+      rows = options.meetings;
+      const ids = old || new Set(options.selected_ids);
+      selected = new Set(rows.filter(row => !row.recording && ids.has(row.id)).map(row => row.id));
+      toggle.checked = (keep ? enabled : options.enabled) && selected.size > 0;
+      choice.open = keep && toggle.checked;
+      root.hidden = false;
+      render();
+    } catch {
+      // An unavailable Jira connection must never enable tracking or block meeting creation.
+      if (current() && keep) {
+        root.hidden = false;
+        toggle.disabled = choice.hidden = true;
+        hint.textContent = 'Could not refresh Jira tickets. Tracking is off.';
+      }
+    }
+  }
+  toggle.onchange = () => {
+    if (toggle.checked && !selected.size) choice.open = true;
+    update();
+  };
+  master.onchange = () => {
+    selected = new Set(master.checked ? rows.filter(row => !row.recording).map(row => row.id) : []);
+    render();
+  };
+  list.onchange = ({target}) => {
+    if (!target.matches('input[type=checkbox]:enabled')) return;
+    target.checked ? selected.add(target.value) : selected.delete(target.value);
+    update();
+  };
+  modal.addEventListener('close', () => { ++version; }, {once:true});
+  return {load, refresh:() => load(project, true), selection() {
+    if (!toggle.checked || root.hidden) return [];
+    if (!selected.size) {
+      choice.open = true;
+      master.focus();
+      throw new Error('Choose a previous meeting or turn off Jira tracking.');
+    }
+    return [...selected];
+  }};
+}
+
 export const recapPickerHTML = `<section class="recap-picker" aria-labelledby="recap-question">
   <h3 id="recap-question">Choose meetings</h3>
   <div class="recap-columns"><div class="recap-history">

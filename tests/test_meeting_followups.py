@@ -394,6 +394,8 @@ def test_legacy_recap_source_migration_is_repeatable(tmp_path):
         add_recap_sources(engine)
         add_recap_sources(engine)
         with engine.connect() as conn:
-            assert conn.exec_driver_sql('SELECT selection, source_meeting_ids FROM meeting_recaps').one() == ('[1]', None)
+            assert conn.exec_driver_sql(
+                'SELECT selection, source_meeting_ids, jira_source_meeting_ids FROM meeting_recaps'
+            ).one() == ('[1]', None, None)
     finally:
         engine.dispose()

@@ -4,10 +4,18 @@ import {button, draftContent, editContent, evidence, operation, ticketFacts, tic
 
 export const itemCount = n => n === 1 ? '1 action item' : n + ' action items';
 const labels={create:'Create in Jira',link:'Link ticket',update:'Update in Jira'};
+const headings={create:'Review new ticket',link:'Review link',update:'Review changes',choose:'Choose a ticket'};
 const completed={create:'Jira ticket created',link:'Jira ticket linked',update:'Jira ticket updated'};
 const keep=button('keep','Keep in Echooo','subtle');
 
-export function mountActionReview({api, onChange, focusFallback, returnToItem=false}) {
+export function reviewQueue(items,group){
+  if(!group)return items;
+  const byId=new Map(items.map(item=>[item.id,item]));
+  return group.ids.map(id=>byId.get(id)).filter(item=>item&&
+    (group.check===undefined||!!item.delivery===group.check));
+}
+
+export function mountActionReview({api, onChange, onDraft, focusFallback, returnToItem=false}) {
   const panel=document.createElement('dialog');
   panel.className='action-review-sheet';
   panel.setAttribute('aria-labelledby','action-review-heading');
@@ -16,7 +24,7 @@ export function mountActionReview({api, onChange, focusFallback, returnToItem=fa
     <div class="ar-body"></div><footer class="ar-footer" aria-live="polite"></footer>`;
   document.body.append(panel);
   const body=panel.querySelector('.ar-body'), footer=panel.querySelector('footer'), heading=panel.querySelector('h2');
-  let mid, item, staged, trigger, version=0, busy=false, sending=false, queue=[], group=null;
+  let mid, item, staged, trigger, retryLoad, version=0, busy=false, sending=false, queue=[], group=null;
   const base=()=>'/meetings/'+encodeURIComponent(mid);
   const path=()=>base()+'/action-inbox';
   const endpoint=action=>path()+'/'+encodeURIComponent(item.id)+'/'+action;
@@ -38,7 +46,7 @@ export function mountActionReview({api, onChange, focusFallback, returnToItem=fa
     const d=staged.draft, op=operation(d);
     const submit=op==='choose'?button('new','New ticket…'):
       labels[op]&&!d.missing.length&&!d.unsupported.length?button(op,labels[op],'primary'):'';
-    show('Review action item',draftContent(item,d),keep+submit,
+    show(headings[op],draftContent(item,d),keep+submit,
       item.status==='provisional'?'Saving also confirms this action in the meeting record.':'');
   }
   function failed(error) {
@@ -80,22 +88,28 @@ export function mountActionReview({api, onChange, focusFallback, returnToItem=fa
   async function stage(data,run) {
     const reopen=item.change_status==='skipped'?'?reopen=true':'';
     const result=await api(endpoint('stage')+reopen,'POST',{
+      binding:item.binding,account_id:item.account_id,source_revision:item.revision,
       revision:staged?.revision??item.change_revision,...data});
     if(!current(run))return;
     staged=result;
     draft();
+    onDraft?.();
   }
   async function load(preferred,{refresh=false,error=null,reopen=false}={}) {
     const run=++version;
     busy=sending=false;
     panel.removeAttribute('aria-busy');
     panel.querySelector('.ar-head button').disabled=false;
-    item=staged=null;
+    item=staged=retryLoad=null;
     show('Review action item','<p role="status" class="ar-message">Loading action item…</p>');
     try {
       const items=await api(path()+(reopen?'?reopen='+encodeURIComponent(preferred):''));
       if(!current(run))return;
-      queue=group ? items.filter(f=>group.has(f.id)) : items;
+      // A failed submit may already be in Jira. Keep the clicked ticket in verification.
+      if(group?.check===false && preferred && items.some(f=>f.id===preferred && f.delivery)){
+        group={ids:[preferred],check:true};
+      }
+      queue=reviewQueue(items,group);
       item=preferred?queue.find(f=>f.id===preferred):queue[0];
       if(!item){
         show('Review action item','<p class="ar-message">No pending review for this action.</p>',button('close','Done','primary'));
@@ -111,6 +125,8 @@ export function mountActionReview({api, onChange, focusFallback, returnToItem=fa
       if(!current(run))return;
       if(item)failed(e);
       else {
+        // The request failed before item was assigned. Retrying must keep the original target.
+        retryLoad=()=>load(preferred,{refresh,error,reopen});
         show('Review action item','',button('reload','Reload item','primary'));
         warn(e.message);
       }
@@ -131,7 +147,8 @@ export function mountActionReview({api, onChange, focusFallback, returnToItem=fa
   async function perform(cmd,el,payload) {
     if(cmd==='close'&&!sending){panel.close();return;}
     if(busy)return;
-    if(cmd==='reload'||cmd==='next'){await load(cmd==='next'?null:item?.id);return;}
+    if(cmd==='reload'){await retryLoad?.();return;}
+    if(cmd==='next'){await load(null);return;}
     if(cmd==='edit'){
       show('Edit Jira fields',editContent(staged.draft),
         button('cancel','Cancel','subtle')+'<button class="btn primary" form="ar-edit">Preview changes</button>');
@@ -160,7 +177,10 @@ export function mountActionReview({api, onChange, focusFallback, returnToItem=fa
           {revision:item.delivery.revision,action:cmd==='resolve'?'keep':cmd});
         if(!current(request))return;
         if(result.status==='uncertain'){item.delivery=result;delivery();}
-        else if(result.status==='failed')await load(item.id,{refresh:true});
+        else if(result.status==='failed'){
+          if(group)group={ids:[item.id],check:false};
+          await load(item.id,{refresh:true});
+        }
         else finish(result);
       } else if(cmd==='keep'||labels[cmd]) {
         const result=cmd==='keep'&&!staged
@@ -215,8 +235,8 @@ export function mountActionReview({api, onChange, focusFallback, returnToItem=fa
     const dest=trigger?.isConnected&&trigger.getClientRects().length?trigger:focusFallback?.(mid,item?.id);
     dest?.focus({preventScroll:true});
   };
-  return {open(id,title,from,preferred,reopen=false,ids=null){
-    group=ids ? new Set(ids) : null;
+  return {open(id,title,from,preferred,reopen=false,ids=null,check){
+    group=ids ? {ids,check} : null;
     mid=id;trigger=from;
     panel.querySelector('[data-meeting]').textContent=title;
     panel.showModal();

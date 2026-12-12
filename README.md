@@ -73,7 +73,7 @@ The model proposes findings; the host approves the record and proactive speech s
 
 ## Jira Cloud
 
-Connect a Jira project in **Connections**, then review action items in **Transcript** or **Summary**. **Jira progress** checks linked tickets when you continue a meeting or select previous meetings. With a live model, Echooo privately suggests follow-up questions during discussion and drafts progress comments in **Summary** for the host to review before posting. See [Jira setup and user workflow](docs/JIRA.md).
+Connect a Jira project in **Connections**, then review action items in **Transcript** or **Summary**. Use **Track previous Jira tickets** to follow selected meetings privately, independently of the opening recap. **Summary → Jira review** groups pending actions and comments from all recordings. With a live model, Echooo privately suggests follow-up questions during discussion and drafts progress comments in **Summary** for the host to review before posting. See [Jira setup and user workflow](docs/JIRA.md).
 
 ## Run locally
 

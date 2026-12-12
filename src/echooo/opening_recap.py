@@ -25,6 +25,8 @@ If nothing substantive was discussed, return an empty summary. Return JSON {"sum
 
 
 class RecapChoice(Input):
+    # Independent private sources. Missing on legacy clients and public-only edits.
+    jira_source_meeting_ids: list[str] | None = None
     include_other_projects: bool = False
     preview_id: str | None = None
     # Older clients may send a preset. Speech is initiated exclusively from the meeting room.

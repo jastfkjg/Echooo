@@ -5,10 +5,10 @@ from fastapi import Request
 from pydantic import Field
 from sqlalchemy import select
 
-from echooo import database as db
+from echooo import database as db, jira_followups
 from echooo.contracts import Input
 from echooo.jira_changes import (FINAL, UNCONFIRMED, Prepare, advance, change_for,
-                                current_binding, operation, public_change, source)
+                                current_binding, draft_matches, operation, public_change, receipt, source)
 from echooo.meeting_findings import FindingReview
 from echooo.service import Problem, need
 
@@ -22,6 +22,16 @@ class Keep(Input):
     revision: int = Field(ge=0)
     source_revision: int = Field(ge=1)
     binding: str
+
+
+def action_preview(draft):
+    """Describe an existing proposal without initiating a Jira search or preparing a new draft."""
+    preview = dict(operation=operation(draft), summary=draft['summary'], person=draft.get('person'),
+                   due=draft.get('due'), incomplete=bool(draft.get('missing') or draft.get('unsupported')))
+    if ticket := draft.get('before'):
+        preview['ticket'] = {k: ticket.get(k) for k in ('key', 'status', 'category')}
+        preview['ticket']['url'] = receipt({'url': draft['site']}, ticket)['url']
+    return preview
 
 
 def install_action_inbox(app, store, owner, changes):
@@ -39,13 +49,16 @@ def install_action_inbox(app, store, owner, changes):
             status = row.get('status')
             if status in UNCONFIRMED:
                 # Delivery is independent of subsequent transcript processing.
-                items.append({**item, 'delivery': public_change(row)})
+                if (row['site_id'] == binding['site_id']
+                        and row['draft']['project']['id'] == binding['project']['id']):
+                    items.append({**item, 'delivery': public_change(row)})
             elif (status != 'applied' and (status != 'skipped' or item['id'] == reopen)
                     and progress['phase'] not in {'processing', 'queued', 'retrying'}
                     and item['kind'] == 'action_item' and item['status'] in {'provisional', 'approved', 'edited'}
                     and item['evidence_current'] and not item['superseded'] and not item['replacement_pending']
                     and item['evidence'] and not any(e['recording_id'] in progress['updating_recordings'] for e in item['evidence'])):
-                items.append({**item, 'binding': binding['id'], 'change_revision': row.get('revision', 0),
+                items.append({**item, 'binding': binding['id'], 'account_id': binding['account_id'],
+                              'change_revision': row.get('revision', 0),
                               'change_status': status, 'failure': row.get('result', {}).get('message')})
         return items
 
@@ -61,8 +74,23 @@ def install_action_inbox(app, store, owner, changes):
                 db.meeting_findings.c.owner_id == who, db.meeting_findings.c.meeting_id.in_(bound),
                 db.meeting_findings.c.kind == 'action_item',
                 db.meeting_findings.c.status.in_(['provisional', 'approved', 'edited'])))) if bound else set()
-        return {mid: {'pending': len(inbox(who, mid)) if mid in candidates else 0, 'attendee': mid in attended}
-                for mid in attended | candidates}
+            # A delivery still needs attention after its finding has been revised or retired.
+            c, f = db.jira_changes.c, db.jira_followups.c
+            if bound:
+                candidates.update(r.c.scalars(select(c.meeting_id).distinct().where(
+                    c.owner_id == who, c.meeting_id.in_(bound), c.status.in_(UNCONFIRMED))))
+            comments = set(r.c.scalars(select(f.meeting_id).distinct().where(
+                f.owner_id == who, f.meeting_id.in_(bound), f.kind == 'comment',
+                f.state.in_(jira_followups.REVIEWABLE | UNCONFIRMED)))) if bound else set()
+            counts = {mid: jira_followups.pending_counts(r, mid, enabled=app.state.jira_followups.enabled) for mid in comments}
+        result = {}
+        for mid in attended | candidates | comments:
+            actions = inbox(who, mid) if mid in candidates else []
+            drafts, checking = counts.get(mid, (0, 0))
+            result[mid] = dict(pending=len(actions) + drafts + checking, attendee=mid in attended,
+                               comments=drafts + checking,
+                               checking=checking + sum('delivery' in action for action in actions))
+        return result
 
     base = '/api/meetings/{mid}/action-inbox'
 
@@ -73,15 +101,20 @@ def install_action_inbox(app, store, owner, changes):
     @app.get(base + '/surface')
     def surface(request: Request, mid: str):
         who = owner(request)
-        pending = {item['id'] for item in inbox(who, mid)}
+        pending = {item['id']: item for item in inbox(who, mid)}
         with store.scope(who) as r:
+            binding = current_binding(r, mid)
             proposals = {c['finding_id']: c for c in r.list(db.jira_changes, db.jira_changes.c.meeting_id == mid)}
             findings = r.list(db.meeting_findings, db.meeting_findings.c.meeting_id == mid)
+            current = {f['id'] for f in findings if f['id'] in pending
+                       and (row := proposals.get(f['id'])) and row['status'] in {'draft', 'failed'}
+                       and row['revision'] == pending[f['id']].get('change_revision')
+                       and draft_matches(r, row, binding, f['revision'])}
         items = []
         for f in reversed(findings):
             change = proposals.get(f['id']) or {}
             status = change.get('status')
-            if status not in {'applied', 'skipped', 'sending', 'uncertain'} and f['id'] not in pending:
+            if status not in {'applied', 'skipped'} and f['id'] not in pending:
                 continue
             details = f['details']
             item = dict(id=f['id'], title=f['statement'], owner=details.get('owner'),
@@ -90,6 +123,14 @@ def install_action_inbox(app, store, owner, changes):
             if status == 'applied':
                 item.update(ticket=public_change(change)['result'], target=change['draft']['target'],
                             edited=bool(change['draft'].get('fields')))
+            elif status in UNCONFIRMED:
+                if pending[f['id']].get('delivery', {}).get('revision') != change['revision']:
+                    continue
+                item['preview'] = action_preview(change['draft'])
+            elif status == 'draft' and f['id'] in current:
+                item['preview'] = action_preview(change['draft'])
+            elif status == 'failed' and f['id'] in current:
+                item['failed'] = True
             items.append(item)
         return items
 
@@ -101,11 +142,14 @@ def install_action_inbox(app, store, owner, changes):
         with store.scope(who) as r:
             old = change_for(r, fid)
             binding = need(current_binding(r, mid), 'Project binding')
-            if (not data.refresh and not data.target and old and old['status'] == 'draft' and old['binding'] == binding['id']
-                    and old['draft']['source_revision'] == finding['revision']):
+            data.validate_context(binding, finding['revision'])
+            if (not data.refresh and not data.target and old and old['status'] == 'draft'
+                    and draft_matches(r, old, binding, finding['revision'])):
                 return public_change(old)
             revision = data.revision if data.target or data.refresh else finding['change_revision']
-        return await changes.prepare(who, mid, fid, data.model_copy(update={'revision': revision}), include_provisional=True)
+        checked = data.model_copy(update=dict(revision=revision, source_revision=finding['revision'],
+                                              binding=binding['id'], account_id=binding['account_id']))
+        return await changes.prepare(who, mid, fid, checked, include_provisional=True)
 
     async def approve_action(who, mid, fid, f):
         if f['status'] != 'provisional':
@@ -150,7 +194,7 @@ def install_action_inbox(app, store, owner, changes):
             bound = need(current_binding(r, mid), 'Project binding')
             draft = row['draft']
             if (row['meeting_id'] != mid or row['status'] != 'draft' or row['revision'] != data.revision
-                    or row['binding'] != bound['id'] or draft['source_revision'] != f['revision']):
+                    or not draft_matches(r, row, bound, f['revision'])):
                 raise Problem('This action changed. Reopen it to review the current details.', 409)
             if data.decision != 'keep' and (operation(draft) != data.decision or draft['missing'] or draft['unsupported']):
                 raise Problem('Review the Jira destination and required fields first.', 409)

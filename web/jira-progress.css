@@ -1,0 +1,82 @@
+/* Private progress collapses when the conversation takes priority. */
+.jira-progress {container:jira-progress / inline-size}
+.jira-progress .jp-header {flex-wrap:nowrap;gap:8px}
+.jp-header h2 {min-width:0;flex:1}
+.jp-header .jp-toggle {
+  display:flex;align-items:center;gap:10px;width:100%;min-height:44px;
+  margin:0;padding:0;text-align:left;outline-offset:0
+}
+.jp-toggle::before {
+  content:"";display:block;flex:none;width:7px;height:7px;margin:0 3px 0 1px;
+  border-right:1.5px solid var(--muted);border-bottom:1.5px solid var(--muted);
+  transform:rotate(-45deg)
+}
+.jp-toggle[aria-expanded=true]::before {transform:rotate(45deg) translateY(-2px)}
+.jp-header .jp-toggle:hover:not(:disabled) {background:none;color:var(--accent)}
+.jp-toggle .jp-private,.jp-compact {
+  font-size:12px;color:var(--muted);font-weight:450;white-space:nowrap
+}
+.jp-toggle .jp-name,.jp-toggle .jp-private {flex:none}
+.jp-compact {
+  display:flex;align-items:baseline;justify-content:flex-end;flex-wrap:wrap;gap:2px 14px;margin-left:auto;
+  font-variant-numeric:tabular-nums;font-size:13px
+}
+.jp-compact :is(.jp-error,[data-due]) {font-size:inherit;font-weight:560}
+.jp-compact:empty {display:none}
+.jp-header [data-checked] {flex:none;white-space:nowrap}
+.jira-progress:has(.jp-toggle[aria-expanded=false]) {margin-bottom:10px;padding-block:0}
+.jp-toggle[aria-expanded=false] {font-size:14px}
+.jp-header:has([aria-expanded=false]) [data-checked] {margin-left:10px}
+.jp-header [data-jira-changed],.jp-changes button {
+  flex:none;min-height:36px;margin:0;padding:5px 10px;color:var(--accent);font-size:13px;
+  font-weight:560;white-space:nowrap;font-variant-numeric:tabular-nums
+}
+.jp-header [data-jira-changed],.jp-changes [aria-pressed=true] {background:var(--soft)}
+.jp-header [data-jira-changed]:hover,.jp-changes button:hover {text-decoration:underline}
+.jp-changes,.jp-changes [role=status] {
+  display:flex;align-items:center;flex-wrap:wrap;gap:4px 14px;
+  font-size:13px;line-height:1.5;color:var(--muted);font-variant-numeric:tabular-nums
+}
+.jp-changes {justify-content:space-between;margin-block:4px}
+.jp-changes [role=status] {flex:1 1 18rem}
+.jp-changes strong {font-weight:600;color:var(--fg)}
+.jp-changes button {display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line)}
+.jp-changes [aria-pressed=true] {border-color:var(--accent)}
+.jp-changes svg {width:15px;height:15px;stroke-width:2}
+.jp-counts [data-due]::before {display:none}
+.jp-diff {font-weight:560;color:var(--fg)}
+.jp-diff :is(small,del) {font-weight:400}
+.jp-diff small {margin-right:2px}
+.jp-meta :is([data-due=overdue],[data-due=today]) .jp-diff {color:inherit}
+@container jira-progress (max-width:730px) {
+  .jp-header:has([aria-expanded=false]) [data-checked] {
+    position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)
+  }
+  .jp-compact {font-size:12px;gap:2px 8px}
+}
+@container jira-progress (max-width:560px) {
+  .jp-compact .jp-total:not(:only-child),.jp-error~.jp-unchanged,[data-due]~.jp-unchanged {display:none}
+  .jp-header .jp-toggle {gap:6px}
+  .jp-toggle[aria-expanded=false] .jp-name span {display:none}
+  .jp-changes {gap:6px 10px}
+  .jp-changes [role=status] {gap:2px 12px;flex-basis:10rem}
+  .jp-changes strong {flex-basis:100%}
+  .jp-changes button {min-height:40px;font-size:12px;padding:5px 8px}
+}
+@container jira-progress (max-width:430px) {
+  .jira-progress .jp-header {gap:4px}
+  .jp-header [data-jira-changed] {padding:6px;font-size:12px}
+  .jp-compact {gap:0 6px}
+}
+@container jira-progress (max-width:340px) {
+  .jp-header:has([data-jira-changed]:not([hidden])) .jp-private span,
+  .jp-toggle:has(.jp-compact [data-due]+.jp-error) .jp-private span {
+    position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)
+  }
+}
+@container jira-progress (max-width:275px) {
+  .jp-toggle[aria-expanded=false] {flex-wrap:wrap;row-gap:0;padding-block:4px}
+  .jp-compact {white-space:normal;justify-content:flex-start;margin-left:0}
+  .jp-changes [role=status] {flex-basis:100%}
+  .jp-header:has([aria-expanded=true]) [data-checked] {font-size:0}
+}

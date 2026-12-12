@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {groupTranscript,speakerName,recordingContent,transcriptMatches,searchParts,playingUtterance,findingGroups,minutesContent} from '../web/meeting-transcript.js';
+import {groupTranscript,speakerName,speakerCount,recordingContent,transcriptMatches,searchParts,playingUtterance,findingGroups,minutesContent} from '../web/meeting-transcript.js';
 const row=(id,text,start=0,extra={})=>({id,content:text,speaker:'Speaker PENDING · 4764',recording_id:'r1',start_ms:start,end_ms:start+3000,...extra});
 test('continuous short turns read as prose without losing evidence IDs',()=>{
   const rows=[row('1','发现异常时，',0),row('2','关联订单和物料。',4000),row('3','嗯。',9000)];
@@ -109,6 +109,35 @@ test('assistant responses retain individual turns even when consecutive',()=>{
 const replyText="Hello! I'm Echooo, your independent meeting assistant. How can I help you today?";
 const spoken=(extra={})=>row('reply',replyText,10000,{speaker:'Echooo AI',assistant:true,end_ms:15000,timing_estimated:false,...extra});
 const captured=(extra={})=>row('capture',replyText,10100,{speaker:'Speaker A · 4764',end_ms:15200,...extra});
+
+test('speaker count follows visible people and keeps one-off labels provisional',()=>{
+  const a=row('a','A longer explanation',0,{speaker:'Speaker A · 4764'});
+  const b=row('b','Yes',3100,{speaker:'Speaker B · 4764',end_ms:3460});
+  const records=[a,b,row('a2','Continuing',3500,{speaker:a.speaker})];
+  const count=items=>speakerCount(groupTranscript(items));
+  assert.equal(count([]),'');
+  assert.equal(count([spoken(),captured(),row('u','Unknown')]),'');
+  assert.equal(count([a,spoken(),captured({speaker:b.speaker})]),'1 speaker');
+  assert.equal(count(records),'At least 1 speaker');
+  assert.deepEqual(groupTranscript(records).map(g=>g.speaker),['Speaker A','Speaker B','Speaker A']);
+  assert.equal(count([...records,{...b,id:'b2',start_ms:7000,end_ms:7300}]),'2 speakers');
+  const adjacent=[a,b,{...b,id:'b3',start_ms:5000,end_ms:5300}];
+  assert.equal(groupTranscript(adjacent).length,2);
+  assert.equal(count(adjacent),'2 speakers');
+  assert.equal(count([a,{...b,end_ms:5000}]),'2 speakers');
+  assert.equal(count([a,{...b,speaker:'Lin',user_edited:true}]),'2 speakers');
+  assert.equal(speakerCount(groupTranscript([a,{...b,speaker:'Lin',user_edited:true}]),true),'1 speaker');
+  assert.equal(count([row('note','Note',0,{speaker:'Lin',recording_id:null,end_ms:0})]),'1 speaker');
+});
+
+test('reconnections estimate speaker count without equating or adding connection identities',()=>{
+  const first=row('1','First',0,{speaker:'Speaker A · abcd'});
+  const second=row('2','Second',4000,{speaker:'Speaker A (connection 2) · abcd'});
+  const third=row('3','Third',8000,{speaker:'Speaker B (connection 2) · abcd'});
+  assert.equal(speakerCount(groupTranscript([first,second])),'At least 1 speaker');
+  assert.equal(speakerCount(groupTranscript([first,second,third])),'At least 2 speakers');
+  assert.equal(groupTranscript([first,second,third]).length,3);
+});
 
 test('exact concurrent playback capture folds under AI without mutating source records',()=>{
   const records=[spoken(),captured()],before=JSON.stringify(records);

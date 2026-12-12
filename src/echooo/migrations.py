@@ -10,14 +10,14 @@ from sqlalchemy import inspect, text
 
 
 def add_recap_sources(engine):
-    """NULL preserves the existing series or goal. An empty list opts out."""
+    """NULL preserves legacy source selection. An empty list explicitly opts out."""
     with engine.begin() as c:
         if engine.dialect.name == 'postgresql':
             c.execute(text('SELECT pg_advisory_xact_lock(76823917)'))
         else:
             c.exec_driver_sql('BEGIN IMMEDIATE')
         existing = {col['name'] for col in inspect(c).get_columns('meeting_recaps')}
-        for name in ('source_meeting_ids', 'brief'):
+        for name in ('source_meeting_ids', 'jira_source_meeting_ids', 'brief'):
             if name not in existing:
                 c.execute(text(f'ALTER TABLE meeting_recaps ADD COLUMN {name} JSON'))
 

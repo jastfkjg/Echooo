@@ -338,6 +338,19 @@ async def test_answer_arriving_during_timed_generation_is_rechecked_before_publi
     assert key not in m.followup_tasks and a.queue.empty()
 
 
+async def test_shutdown_releases_followup_before_its_first_event_loop_turn(governed):
+    a, m = governed
+    key = a.who, a.mid
+    m.ai = TaskModel(lambda data: assessment(data, readiness='wait'))
+    await m.detect(*key)
+    job = m.followup_tasks[key]
+    # No sleep between scheduling and shutdown. Cancellation can prevent the
+    # coroutine body (including its finally clause) from ever running.
+    await m.close()
+    assert job.done() and key not in m.followup_tasks
+    assert not m.followup_context and not m.ai.review_inputs
+
+
 @pytest.mark.parametrize('change', ['ended', 'deleted', 'closed'])
 async def test_pending_grace_never_publishes_after_end_delete_or_shutdown(governed, change):
     a, m = governed

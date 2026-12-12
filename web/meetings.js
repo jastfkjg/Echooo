@@ -1,24 +1,24 @@
-import {mountInlineActions} from './inline-actions.js?v=jira-review-1';
-import {mountJiraFollowups} from './jira-followups.js?v=1';
-import {mountActionReview} from './action-review.js?v=meeting-layout-1';
-import {showLibrary} from './meeting-library.js?v=meeting-layout-1';
+import {mountInlineActions} from './inline-actions.js?v=jira-review-2';
+import {mountJiraFollowups} from './jira-followups.js?v=4';
+import {mountActionReview} from './action-review.js?v=jira-ux-2';
+import {showLibrary} from './meeting-library.js?v=jira-ux-2';
 import {mountWaveform} from './meeting-waveform.js';
 import {answerSources,answerTriggers,answerLink} from './answer-sources.js?v=4';
 import {BrowserAnswerSpeech} from './browser-answer-speech.js?v=streaming-3';
-import {mountSummaryItems} from './summary-items.js?v=meeting-layout-1';
-import {findPreviousFollowups} from './meeting-series.js?v=meeting-layout-1';
-import {mountFollowups} from './meeting-followups.js?v=jira-progress-1';
+import {mountSummaryItems} from './summary-items.js?v=jira-review-2';
+import {findPreviousFollowups} from './meeting-series.js?v=jira-review-2';
+import {mountFollowups} from './meeting-followups.js?v=jira-progress-4';
 import {mountInterventions} from './meeting-interventions.js?v=meeting-layout-1';
-import {editMeetingKnowledge, reviewMeetingUpdate, newProjectMeeting} from './meeting-project.js?v=meeting-layout-1';
+import {editMeetingKnowledge, reviewMeetingUpdate, newProjectMeeting} from './meeting-project.js?v=jira-review-2';
 import {TranscriptUpdates} from './meeting-live.js?v=live-transcript-1';
 import {MeetingAudio} from './meeting-audio.js?v=browser-turns-1';
-import {initials,meetingTime,groupTranscript, recordingContent, speakerName, transcriptMatches, searchParts, playingUtterance, minutesContent, transcriptRecords} from './meeting-transcript.js?v=meeting-layout-1';
+import {initials,meetingTime,groupTranscript, recordingContent, speakerName, speakerCount, transcriptMatches, searchParts, playingUtterance, minutesContent, transcriptRecords} from './meeting-transcript.js?v=meeting-layout-1';
 const esc = (v='') => String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export {meetingTime};
 let current;
 export function leaveMeeting(){current?.dispose();current=null;}
 
-export async function showMeetings({api,shell,openDialog,field,navigate,toast,isCurrent=()=>true},id){
+export async function showMeetings({api,shell,openDialog,field,navigate,toast,ownerId,isCurrent=()=>true},id){
   const continueMeeting=previous=>newProjectMeeting({api,openDialog,field,previous,onCreate:m=>navigate(`meetings/${m.id}`)});
   if(!id){
     const library=await showLibrary({api,shell,openDialog,field,navigate,isCurrent,continueMeeting,bindMenus});
@@ -73,6 +73,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
             <button class="btn" id="close-meeting-recording">Cancel</button>
           </div>
           <div class="meeting-audio-choices">
+            <label class="check"><input type="checkbox" id="single-speaker">Only one person will speak</label>
             <button class="btn meeting-audio-choice" data-record-source="microphone" autofocus><strong>Microphone only</strong><span>Record your voice or an in-person meeting.</span></button>
             <button class="btn meeting-audio-choice" data-record-source="tab"><strong>Tab + microphone</strong><span>Choose a Chrome tab and enable “Share tab audio”.</span></button>
           </div>
@@ -129,6 +130,9 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   </section>
   <section id="meeting-followups" class="meeting-followups" aria-label="Meeting follow-ups" hidden></section>
   <section id="jira-progress" class="jira-progress" aria-label="Jira progress from previous meetings" hidden></section>
+  <dialog id="jira-questions" aria-label="Private Jira follow-ups">
+    <button type="button" data-close-questions aria-label="Close follow-ups">×</button>
+  </dialog>
   <div class="meeting-reader-toolbar">
     <div class="meeting-navigation">
       <div role="tablist" aria-label="Meeting content">
@@ -136,6 +140,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
         <button id="tab-summary" role="tab" aria-selected="false" aria-controls="panel-summary" tabindex="-1" data-panel="summary">Summary</button>
       </div>
       <div class="meeting-recording-tools">
+        <button type="button" id="jira-question-count" aria-live="polite" aria-haspopup="dialog" aria-controls="jira-questions" hidden></button>
         <div class="meeting-live-controls">
           <span id="meeting-read-status" class="sr-only" role="status"></span>
           <button class="btn" id="meeting-latest" hidden>Back to live ↓</button>
@@ -204,7 +209,8 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   </section>
   <section id="panel-summary" role="tabpanel" aria-labelledby="tab-summary" hidden>
     <div class="meeting-minutes-reader">
-      <section id="jira-summary-followups" aria-label="Jira updates" tabindex="-1" hidden></section>
+      <div id="jira-review-error" class="jf-error" role="status" hidden>Could not load Jira actions. <button type="button" class="meeting-text-button">Try again</button></div>
+      <section id="jira-summary-followups" aria-label="Jira review for all recordings" tabindex="-1" hidden></section>
       <section id="summary-items" aria-label="Meeting results" hidden>
         <h2 class="sr-only">Meeting outcomes</h2>
         <p class="sr-only" role="status"></p>
@@ -307,16 +313,12 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   const waveform=mountWaveform($('.playback-seek'),api);
   const agentWork=$('.meeting-agent-work');
   const liveJira=$('#jira-live-followups'), summaryJira=$('#jira-summary-followups');
+  let jiraCount=0;
   const jiraFollowups=mountJiraFollowups(liveJira,summaryJira,{
-    api,base,showSource,toast,refresh,getScope:()=>selectedRecording,
-    openSummary(rid){
-      if(disposed)return;
-      sourceReturn=null;
-      if(rid&&selectedRecording!==rid)selectRecording(rid);
-      selectMeetingTab('summary');
-      summaryJira.focus({preventScroll:true});
-      summaryJira.scrollIntoView({block:'nearest'});
-    }
+    api,base,ownerId,showSource,toast,refresh,recordingLabel,
+    mobile:$('#jira-questions'),trigger:$('#jira-question-count'),
+    reviewGroup:(...args)=>reviewGroup(...args),
+    onCount(count){jiraCount=count;updateActions();}
   });
   const dock=$('.meeting-player-wrap'),workspace=$('.workspace');
   const connectionIssue=$('#bot-issue'),connectionToggle=$('#bot-issue-toggle'),connectionPopover=$('#bot-error');
@@ -384,23 +386,35 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     try{await api(base+'/findings/extract','POST');await refresh();}catch(err){toast(err.message);}finally{b.disabled=false;}
   };
   $('#continue-meeting').onclick=()=>continueMeeting({...meeting,project_name:meeting.knowledge.project_name});
-  let reviewRows=[];
+  let enterReview=false;
+  function openJiraReview(){
+    sourceReturn=null;
+    selectMeetingTab('summary');
+    if(summaryJira.hidden)return;
+    summaryJira.focus({preventScroll:true});
+    summaryJira.scrollIntoView({block:'start'});
+    if(jiraCount===1)summaryJira.querySelector('[data-jf="review"],[data-jf="verify_actions"],[data-jf="actions"]')?.click();
+  }
   const sheet=mountActionReview({api,returnToItem:true,
-    focusFallback:(_mid,fid)=>activePanel==='summary'?findingsPanel.focusTarget(fid):inlineActions.focusTarget(fid)||$('#tab-transcript'),
+    focusFallback:(_mid,fid)=>{
+      if(activePanel!=='summary')return inlineActions.focusTarget(fid)||$('#tab-transcript');
+      const button=summaryJira.querySelector(`[data-jf-action-id="${CSS.escape(fid)}"] button`);
+      return button||findingsPanel.focusTarget(fid)||summaryJira;
+    },
+    onDraft(){if(!disposed){inlineActions.invalidate();inlineActions.update(meeting);}},
     onChange(_mid,_n,change){
       if(disposed)return;
       findingsPanel.clearFilter();inlineActions.apply(change);inlineActions.invalidate();
       refresh().catch(e=>toast(e.message));
     }});
   const openDraft=(fid,button,reopen=false)=>sheet.open(id,meeting.title,button,fid,reopen);
-  const reviewGroup=(ids,from)=>sheet.open(id,meeting.title,from,null,false,ids);
+  const reviewGroup=(ids,from,preferred,check)=>sheet.open(id,meeting.title,from,preferred,false,ids,check);
   function updateActions(){
     const ended=meeting.status==='ended';
-    const pending=reviewRows.filter(row=>['ready','uncertain','sending'].includes(row.status));
     const quick=$('#review-meeting');
-    quick.hidden=!ended||activePanel!=='transcript'||!pending.length;
-    quick.textContent='Review actions · '+pending.length;
-    quick.onclick=()=>reviewGroup(pending.map(row=>row.id),quick);
+    quick.hidden=!ended||activePanel!=='transcript'||!jiraCount;
+    quick.textContent='Jira review · '+jiraCount;
+    quick.onclick=openJiraReview;
     $('#continue-meeting').hidden=!ended||!meeting.knowledge?.project_id||!quick.hidden;
     $('#continue-from-menu').hidden=!ended||!meeting.knowledge?.project_id||quick.hidden;
   }
@@ -410,8 +424,24 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
       sourceReturn={scroll:window.scrollY,recording:selectedRecording,fid:f.id};
       jumpToPassage(uid);
     }});
+  const reviewError=$('#jira-review-error');
   const inlineActions=mountInlineActions($('#meeting-inline-actions'),{api,base,getPanel:()=>activePanel,openDraft,
-    onRows:rows=>{reviewRows=rows;findingsPanel.setActions(rows);updateActions();}});
+    onError(){
+      enterReview=false;
+      reviewError.hidden=!meeting.followups?.jira_review_scope;
+    },
+    onRows:(rows,loaded=true)=>{
+      reviewError.hidden=true;
+      findingsPanel.setActions(rows);
+      jiraFollowups.setActions(rows);
+      if(loaded&&enterReview){enterReview=false;openJiraReview();}
+    }});
+  reviewError.querySelector('button').onclick=async e=>{
+    const button=e.currentTarget;
+    button.disabled=true;
+    try{inlineActions.invalidate();await inlineActions.update(meeting);}
+    finally{button.disabled=false;}
+  };
   // Outside the animated workspace, so fixed controls remain viewport-relative.
   $('.main').append(dock);bindMenus(dock);workspace.classList.add('meeting-workspace');
   document.documentElement.classList.add('meeting-open');
@@ -443,6 +473,10 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   const hiddenEchoTargets=new Map();
   function renderTranscript(records){
     const root=$('#meeting-transcript'),groups=groupTranscript(records),wanted=new Set(groups.map(g=>g.records[0].id));
+    const recording=meeting.recordings.find(r=>r.id===selectedRecording);
+    const count=speakerCount(groups,recording?.transcription?.single_speaker);
+    $('#meeting-speakers').hidden=!count;
+    $('#meeting-speakers').textContent=count;
     hiddenEchoTargets.clear();
     for(const g of groups)for(const echo of g.echoGroups||[])for(const u of echo.records)hiddenEchoTargets.set(u.id,g.records[0].id);
     root.querySelector('.meeting-placeholder')?.remove();
@@ -516,7 +550,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   function liveChanged(){
     if(selectedRecording!==(captureRecording||(meeting.recording&&meeting.recordings.at(-1)?.id)))return;
     if($('#meeting-follow').checked&&activePanel==='transcript'){
-      if(!document.querySelector('.action-review-sheet[open]')&&!$('#meeting-recording-dialog').open&&!$('#meeting-activity-dialog').open&&!$('#meeting-source-dialog').open&&!$('#modal')?.open){$('#meeting-live-anchor').scrollIntoView({block:'end',behavior:'instant'});unread=0;}
+      if(!$('#jira-questions').open&&!document.querySelector('.action-review-sheet[open]')&&!$('#meeting-recording-dialog').open&&!$('#meeting-activity-dialog').open&&!$('#meeting-source-dialog').open&&!$('#modal')?.open){$('#meeting-live-anchor').scrollIntoView({block:'end',behavior:'instant'});unread=0;}
     }else unread++;
     $('#meeting-latest').hidden=$('#meeting-follow').checked;
     $('#meeting-latest').textContent=unread?`${unread} new updates · Back to live ↓`:'Back to live ↓';
@@ -575,8 +609,6 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     if(botActive()||completed||!socket)$('#recording-answer-stop').hidden=true;
     $('#recording-answer-body').hidden=botActive()||completed;
     if(workspace.classList.contains('meeting-ended')!==completed)agentWork.open=!completed;
-    if(completed&&liveJira.parentNode===agentWork)$('#panel-transcript .meeting-feed').before(liveJira);
-    else if(!completed&&liveJira.parentNode!==agentWork)$('#meeting-interventions').before(liveJira);
     jiraFollowups.render(meeting);
     workspace.classList.toggle('meeting-ended',completed);
     workspace.classList.toggle('meeting-recording',meeting.recording);
@@ -584,10 +616,6 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     updateClock();
     $('#meeting-project-label').textContent=meeting.knowledge?.project_name||'';
     $('#meeting-project-label').hidden=!meeting.knowledge?.project_name;
-    const names=new Set(records.filter(u=>!u.assistant).map(u=>speakerName(u.speaker)));
-    names.delete('Unidentified speaker');
-    $('#meeting-speakers').hidden=!names.size;
-    $('#meeting-speakers').textContent=names.size===1?'1 speaker':names.size+' speakers';
     updateActions();
     const summaryBusy=!!analysisTask&&analysisRecording===selectedRecording||verified?.summary_phase==='building';
     const summaryFailed=analysisError&&analysisRecording===selectedRecording||verified?.summary_phase==='error'||!!verified?.summary_error;
@@ -1010,7 +1038,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   function release(){followupsPanel.stop();interventionsPanel.stopLocalSpeech();browserSpeech.close();$('#recording-answer-stop')?.setAttribute('disabled','');capture?.disconnect();audioInput?.close();context?.close().catch(()=>{});capture=audioInput=context=null;}
   function flush(){if(!pendingBuffers.length||socket?.readyState!==WebSocket.OPEN)return;const pcm=new Uint8Array(pendingBuffers.reduce((n,b)=>n+b.byteLength,0));let offset=0;for(const b of pendingBuffers){pcm.set(new Uint8Array(b),offset);offset+=b.byteLength;}pendingBuffers=[];socket.send(pcm);}
   async function stop(){browserSpeech.cancelAnswer();interventionsPanel.stopLocalSpeech();if(!socket||stopping)return;stopping=true;status('Saving final speech…');if(capture){await new Promise(resolve=>{const timeout=setTimeout(()=>{captureFlushed=null;resolve();},500);captureFlushed=()=>{clearTimeout(timeout);captureFlushed=null;resolve();};capture.port.postMessage({type:'flush'});});}release();flush();if(socket.readyState===WebSocket.OPEN)socket.send('stop');else socket.close();status('Saving final speech…');draw();}
-  async function start(includeTab){
+  async function start(includeTab,singleSpeaker){
     if(starting||disposed||socket||$('#meeting-record').disabled)return;
     starting=true;stopping=false;pendingBuffers=[];captureAnchor=null;warning('');$('#meeting-player').pause();draw();
     status(includeTab?'Choose a tab and share its audio…':'Connecting microphone…');
@@ -1018,7 +1046,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
       audioInput=new MeetingAudio({onEnded:()=>{warning('An audio source stopped. Recording ended automatically.');if(socket)stop();}});
       await audioInput.open(includeTab);if(disposed){release();return;}
       status('Connecting recording…');
-      socket=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws/meetings/${id}`);
+      socket=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws/meetings/${id}${singleSpeaker?'?single_speaker=1':''}`);
       browserSpeech.attach(socket);
       socket.onmessage=async event=>{
         const p=JSON.parse(event.data);if(disposed)return;if(browserSpeech.receive(p))return;if(p.type==='warning')warning(p.message);
@@ -1069,10 +1097,15 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     button.onclick=()=>{
       recordingDialog.close();
       // Keep the permission request within the source button's user activation.
-      start(button.dataset.recordSource==='tab');
+      start(button.dataset.recordSource==='tab',$('#single-speaker').checked);
     };
   });
-  $('#meeting-record').onclick=()=>socket?stop():recordingDialog.showModal();$('#meeting-analyze').onclick=()=>requestAnalysis(true);$('#meeting-regenerate').onclick=()=>{$('#summary-menu').open=false;requestAnalysis(true);};
+  $('#meeting-record').onclick=()=>{
+    if(socket)return stop();
+    $('#single-speaker').checked=false;
+    recordingDialog.showModal();
+  };
+  $('#meeting-analyze').onclick=()=>requestAnalysis(true);$('#meeting-regenerate').onclick=()=>{$('#summary-menu').open=false;requestAnalysis(true);};
   $('#meeting-text').onclick=()=>{$('#recording-menu').open=false;openDialog('Add text note',field('speaker','Speaker','Unidentified speaker','text','required maxlength="80"')+'<div class="form-field"><label for="meeting-text-input">Spoken words</label><textarea id="meeting-text-input" name="content" required maxlength="6000"></textarea></div>',async fd=>{await api(`${base}/utterances`,'POST',{speaker:fd.get('speaker'),content:fd.get('content')});selectedRecording='notes';await refresh();if(!disposed)loadSelectedAudio();},'Add note');};
   $('#meeting-project').onclick=()=>{$('#meeting-project').closest('details').open=false;editMeetingKnowledge({api,openDialog,meeting,onSave:async k=>{meeting.knowledge=k;await refresh();}}).catch(e=>toast(e.message));};
   $('#prepare-project-updates').onclick=async()=>{projectUpdatesBusy=true;projectUpdateError='';drawProject();try{const drafts=await api(`${base}/memory-proposals`,'POST');await refresh();if(!drafts.length){projectUpdateError='No supported project changes were found.';}}catch(e){projectUpdateError=e.message;}finally{projectUpdatesBusy=false;drawProject();}};
@@ -1102,7 +1135,10 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   status(meeting.status==='ended'?'Meeting ended':meeting.recording?'Recording on another page':meeting.recordings.length?'Audio saved':'Ready to record');draw();loadSelectedAudio();
   const route=location.hash.slice(1).split('/').map(decodeURIComponent);
   if(route[2]==='summary'||route[2]==='review'||(meeting.status==='ended'&&!['transcript','answers','passages'].includes(route[2])))setPanel('summary');
-  if(route[2]==='review')history.replaceState(null,'','#meetings/'+encodeURIComponent(id)+'/summary');
+  if(route[2]==='review'){
+    enterReview=meeting.status==='ended';
+    history.replaceState(null,'','#meetings/'+encodeURIComponent(id)+'/summary');
+  }
   if(route[2]==='answers'&&route[3])openAnswer(route[3],route[4]==='sources'?route[5]:null);
   if(route[2]==='passages'&&route[3])jumpToPassage(route[3]);
 }

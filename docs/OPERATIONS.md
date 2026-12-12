@@ -198,12 +198,25 @@ failed stage, exception type, and HTTP status without provider bodies or credent
 Startup resumes requested jobs, queued clip checks and summary work. Interrupted live recordings
 are marked for review, not silently submitted. Run one application worker.
 
-The additive `meeting_utterance_sources` table stores session/turn references,
-word timestamps, and field-level edit provenance. Streaming `SpeakerRevision`
-events are applied before termination; word-level speaker changes split passages.
-Speaker labels remain connection-scoped during live reconnects; full-recording
-reprocessing can reconcile them afterward. No participant identity is guessed from
-an unknown/short utterance, and independent recordings are not voiceprint-matched.
+Browser recording defaults to automatic speaker detection. Select **Only one
+person will speak** before choosing an audio source for a monologue. This turns
+off live diarization for that recording and keeps a single label across reconnects,
+gap repairs, and full reprocessing. Each new recording defaults to automatic
+detection. Manual speaker edits take priority.
+
+In automatic mode, a brief change inside a continuous turn can be smoothed when
+the same dominant speaker surrounds it and the intervening speaker has much weaker
+relative speaker scores. For unscored live turns the timing check is stricter.
+The original live word labels and timestamps remain in `meeting_utterance_sources`.
+Unknown speech, established speakers and separate turns stay distinct. Full
+reprocessing uses word-level speaker scores when available and can reconcile
+connection-local labels. There is no cross-recording voice matching.
+
+The speaker count excludes assistant replies, recognized playback echoes and
+unknown labels. A new automatic label needs one second of speech or repeated
+appearances to increase the count. When labels are provisional or connections
+change, the header shows a lower estimate using the largest group of sustained
+speakers on any one connection. Individual passages remain available for review.
 
 Both recording paths publish temporary text and durable corrections over the
 owner-authenticated `GET /api/meetings/{mid}/events` SSE endpoint. Configure proxies

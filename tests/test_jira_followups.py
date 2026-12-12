@@ -6,7 +6,8 @@ import httpx
 import pytest
 
 from echooo import database as db
-from test_jira import app, client, jira
+from echooo.jira_followups import pending_counts
+from test_jira import app, client, connect, jira
 from test_jira_progress import link, project, room, status
 from test_meeting_followups import create, ended, path
 from test_multi_owner import other
@@ -42,6 +43,8 @@ class Comments:
         if not req.url.path.endswith('/issue/7/comment'):
             return self.service(req)
         if req.method == 'GET':
+            if self.failure == 'incomplete':
+                return httpx.Response(200, json={'startAt':0, 'total':1, 'comments':[]})
             return httpx.Response(200, json={'startAt':0, 'total':len(self.posts), 'comments':self.posts})
         assert req.method == 'POST'
         if self.failure == 'offline':
@@ -94,6 +97,43 @@ def final(client, flow):
     ended(client,m)
     item, = result(client,m,manager)['items']
     return item
+
+
+async def test_shutdown_releases_jira_check_before_its_first_event_loop_turn(flow):
+    meeting, manager, _, provider = flow
+    key = meeting['owner_id'], meeting['id']
+    manager.notify(*key, immediate=True)
+    job = manager.tasks[key]
+    await manager.close()
+    assert job.done() and not manager.tasks and not manager.wake
+    assert not provider.posts
+
+
+def test_same_site_reconnect_requires_fresh_evidence_before_commenting(client, flow):
+    meeting, manager, fields, provider = flow
+    draft = final(client, flow)
+    connect(client)
+    stale = decide(client, meeting, draft, 'post', text=NOTE)
+    assert stale.status_code == 409 and not provider.posts
+    fields['summary'] = 'Rechecked after reconnect'
+    assert client.get(path(meeting)).json()['jira_followups']['items'] == []
+    fresh, = result(client, meeting, manager)['items']
+    assert fresh['summary'] == fields['summary'] and fresh['revision'] > draft['revision']
+    assert decide(client, meeting, fresh, 'post', text=NOTE).json()['state'] == 'posted'
+    assert len(provider.posts) == 1
+
+
+def test_reconnect_preserves_pending_delivery_but_never_resends(client, flow):
+    meeting, manager, _, provider = flow
+    draft = final(client, flow)
+    provider.failure = 'lost'
+    sent = decide(client, meeting, draft, 'post', text=NOTE).json()
+    assert sent['state'] == 'uncertain'
+    connect(client)
+    pending, = result(client, meeting, manager)['items']
+    assert pending['state'] == 'uncertain' and not pending['can_retry']
+    assert decide(client, meeting, pending, 'check').json()['state'] == 'posted'
+    assert len(provider.posts) == 1
 
 
 def test_question_retires_after_answer_and_does_not_mutate_findings(client,flow):
@@ -208,11 +248,17 @@ def test_preflight_outage_keeps_edited_comment_retryable(client, app, flow):
     assert len(comments.posts)==1
 
 
-def test_overlapping_comment_confirmations_send_only_once(client, flow, monkeypatch):
+@pytest.mark.parametrize('retry', [False, True])
+def test_overlapping_comment_confirmations_send_only_once(client, flow, monkeypatch, retry):
     from echooo.jira_followups import FollowupReview
     from echooo.service import Problem
     m, manager, _, comments = flow
-    item = final(client,flow)
+    if retry:
+        item, _ = delayed(client,flow)
+        checked = decide(client,m,item,'check').json()
+        item = decide(client,m,checked,'retry',confirmed=True).json()
+    else:
+        item = final(client,flow)
     cloud = manager.changes.cloud
     original = cloud.issue
     gate = asyncio.Event()
@@ -261,3 +307,178 @@ def test_opening_refresh_retires_question_without_waiting_for_more_speech(client
     assert client.get(path(m)+'/jira/opening').json()['counts']['done']==1
     assert not result(client,m,manager)['items']
     assert len(manager.ai.calls)==calls and not comments.posts
+
+
+@pytest.mark.parametrize('action', ['asked', 'wrong_ticket'])
+def test_live_feedback_is_host_only_and_only_wrong_matches_exclude_final_comments(client, flow, other, action):
+    m, manager, _, comments = flow
+    say(client,m)
+    question, = result(client,m,manager)['items']
+    assert decide(other,m,question,action).status_code == 404
+    assert decide(client,m,{**question, 'revision':90},action).status_code == 409
+    assert decide(client,m,question,action).json()['state'] == action
+    assert decide(client,m,question,action).status_code == 409
+    calls = len(manager.ai.calls)
+    say(client,m,'Please check again tomorrow.')
+    assert not result(client,m,manager)['items'] and len(manager.ai.calls) == calls
+    ended(client,m)
+    items = result(client,m,manager)['items']
+    if action == 'asked':
+        assert items[0]['update'] == NOTE
+        assert decide(client,m,items[0],action).status_code == 409
+    else:
+        assert not items and len(manager.ai.calls) == calls
+    with manager.store.scope(m['owner_id']) as r:
+        log, = r.list(db.audit, db.audit.c.kind == 'jira.followup_'+action)
+        assert log['detail']['issue_id'] == '7' and log['detail']['meeting_id'] == m['id']
+    assert not comments.posts
+
+
+@pytest.mark.parametrize('failed', [True, False])
+def test_ticket_read_outage_blocks_post_without_losing_review_or_edit(client, app, flow, failed):
+    m, manager, _, comments = flow
+    draft = final(client,flow)
+    if failed:
+        comments.failure = 'offline'
+        draft = decide(client,m,draft,'post',text='Edited by the host.').json()
+        assert draft['state']=='failed'
+        comments.failure = None
+    app.state.jira.transport = httpx.MockTransport(lambda req: httpx.Response(503))
+    client.post(path(m)+'/jira/followups/check').raise_for_status()
+    report = result(client,m,manager)
+    item, = report['items']
+    assert report['phase']=='error' and item['blocked'] and item['update']==draft['update']
+    app.state.jira.transport = httpx.MockTransport(comments)
+    assert decide(client,m,draft,'post',text='Old window').status_code==409
+    assert not comments.posts
+    manager.ai.error = True
+    client.post(path(m)+'/jira/followups/check').raise_for_status()
+    assert result(client,m,manager)['items']==[draft]
+    assert decide(client,m,draft,'post',text=draft['update']).json()['state']=='posted'
+    assert len(comments.posts)==1
+
+
+def test_token_outage_blocks_live_question_and_an_identical_stale_question_can_return(client, flow, monkeypatch):
+    from echooo.service import Problem
+    m, manager, _, comments = flow
+    say(client,m)
+    item, = result(client,m,manager)['items']
+    async def unavailable(*args):
+        raise Problem('Token refresh failed.', 401)
+    with monkeypatch.context() as patch:
+        patch.setattr(manager.changes.cloud,'token',unavailable)
+        client.post(path(m)+'/jira/followups/check').raise_for_status()
+        blocked, = result(client,m,manager)['items']
+        assert blocked['blocked'] and blocked['revision']==item['revision']
+    client.post(path(m)+'/jira/followups/check').raise_for_status()
+    assert result(client,m,manager)['items']==[item]
+    # A ticket can reopen, or an earlier release may have marked a read failure as stale.
+    manager.retire_closed(m['owner_id'],m['id'],dict(tickets=[dict(key='DEL-7',state='done')]))
+    assert not result(client,m,manager)['items']
+    client.post(path(m)+'/jira/followups/check').raise_for_status()
+    fresh, = result(client,m,manager)['items']
+    assert fresh['question']==item['question'] and fresh['revision']>item['revision'] and not comments.posts
+
+
+def delayed(client, flow):
+    m, _, _, comments = flow
+    draft = final(client,flow)
+    comments.failure = 'lost'
+    item = decide(client,m,draft,'post',text='Original host edit.').json()
+    receipt = comments.posts.pop()
+    comments.failure = None
+    assert item['state'] == 'uncertain' and not item['checked']
+    return item, receipt
+
+
+@pytest.mark.parametrize('action', ['retry', 'stop'])
+def test_resolution_needs_complete_lookup_explicit_confirmation_and_fresh_revision(client, flow, other, action):
+    m, manager, _, comments = flow
+    item, _ = delayed(client,flow)
+    comments.failure = 'incomplete'
+    assert decide(client,m,item,'check').status_code == 502
+    assert decide(client,m,item,action,confirmed=True).status_code == 409
+    comments.failure = None
+    verified = decide(client,m,item,'check').json()
+    assert verified['checked'] and verified['can_retry']
+    assert decide(client,m,verified,action).status_code==409
+    assert decide(client,m,verified,action,confirmed='true').status_code==422
+    assert decide(other,m,verified,action,confirmed=True).status_code==404
+    comments.failure = 'incomplete'
+    assert decide(client,m,verified,action,confirmed=True).status_code == 502
+    comments.failure = None
+    prepared = decide(client,m,verified,action,confirmed=True).json()
+    assert decide(client,m,verified,action,confirmed=True).status_code==409
+    assert not comments.posts
+    with manager.store.scope(m['owner_id']) as r:
+        events = r.list(db.audit, db.audit.c.kind == 'jira.comment_delivery')
+        assert any(e['detail'].get('action')==action for e in events)
+        assert 'Original host edit.' not in str(events)
+        assert pending_counts(r,m['id']) == (int(action=='retry'), 0)
+    client.post(path(m)+'/jira/followups/check').raise_for_status()
+    items = result(client,m,manager)['items']
+    if action == 'stop':
+        assert prepared['state']=='stopped' and not items
+        assert decide(client,m,prepared,'post',text=NOTE).status_code==409
+    else:
+        assert items==[prepared] and prepared['state']=='failed' and prepared['update']=='Original host edit.'
+        assert decide(client,m,prepared,'post',text='Revised comment.').json()['state']=='posted'
+        assert len(comments.posts)==1
+
+
+@pytest.mark.parametrize('stage', ['retry', 'stop', 'post', 'later_attempt'])
+def test_late_receipt_always_wins_and_retains_the_text_that_was_actually_sent(client, flow, stage):
+    m, _, _, comments = flow
+    item, receipt = delayed(client,flow)
+    item = decide(client,m,item,'check').json()
+    if stage in {'post', 'later_attempt'}:
+        item = decide(client,m,item,'retry',confirmed=True).json()
+        comments.failure = 'incomplete'
+        item = decide(client,m,item,'post',text='New edit.').json()
+        assert item['state']=='failed' and not comments.posts
+        comments.failure = None
+        if stage=='later_attempt':
+            comments.failure = 'lost'
+            item = decide(client,m,item,'post',text='A later edit.').json()
+            assert item['state']=='uncertain'
+            comments.posts.clear()
+    comments.posts.append(receipt)
+    if stage == 'post':
+        result_item = decide(client,m,item,'post',text='Second edit.').json()
+    elif stage == 'later_attempt':
+        result_item = decide(client,m,item,'check').json()
+    else:
+        result_item = decide(client,m,item,stage,confirmed=True).json()
+    assert result_item['state'] == 'posted' and result_item['update'] == 'Original host edit.'
+    assert result_item['comment_url'].endswith('focusedCommentId=130') and comments.posts == [receipt]
+
+
+@pytest.mark.parametrize('change', ['transcript', 'disabled', 'closed', 'deleted', 'source'])
+def test_recovery_survives_stale_sources_but_never_reauthorizes_them(client, flow, change):
+    m, manager, fields, comments = flow
+    item, _ = delayed(client,flow)
+    uid = item['evidence'][0]['utterance_id']
+    if change == 'transcript':
+        client.patch(path(m)+'/utterances/'+uid,json={'speaker':'Maya','content':'Correction.'}).raise_for_status()
+    elif change == 'disabled':
+        manager.enabled = False
+    elif change == 'deleted':
+        with manager.store.scope(m['owner_id']) as r:
+            manager.purge(r,m['id'],{uid})
+            r.remove(db.utterances,uid)
+    elif change == 'source':
+        with manager.store.scope(m['owner_id']) as r:
+            link_row, = r.list(db.jira_changes)
+            r.remove(db.jira_changes,link_row['id'])
+    else:
+        fields['status']=status('Resolved','done')
+    item, = result(client,m,manager)['items']
+    if change == 'deleted':
+        assert not item['evidence'] and not item['update']
+    verified = decide(client,m,item,'check').json()
+    assert verified['checked'] and not verified['can_retry']
+    assert decide(client,m,verified,'retry',confirmed=True).status_code == 409
+    with manager.store.scope(m['owner_id']) as r:
+        assert pending_counts(r,m['id'],enabled=manager.enabled)==(0,1)
+    assert decide(client,m,verified,'stop',confirmed=True).json()['state']=='stopped'
+    assert not comments.posts

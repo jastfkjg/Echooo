@@ -315,9 +315,9 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
             if data.previous_id:
                 recap = meeting_followups.settings_for(r, meeting['id'])
                 followups.link_series(r, recap, data.previous_id)
-            if data.source_meeting_ids is not None:
+            if data.source_meeting_ids is not None or data.jira_source_meeting_ids is not None:
                 recap = meeting_followups.settings_for(r, meeting['id'])
-                meeting_followups.save_sources(r, meeting, project_id, recap, data.source_meeting_ids, captures, data)
+                meeting_followups.save_sources(r, meeting, project_id, recap, data.source_meeting_ids or [], captures, data)
             if project_id or data.goal:
                 r.add(db.meeting_knowledge, meeting_id=meeting['id'], project_id=project_id,
                     goal=data.goal.strip(), reference_ids=[], grants=[], revision=1)
@@ -853,12 +853,15 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
             await ws.accept()
             with store.scope(who) as r:
                 rec = r.add(db.recordings, meeting_id=mid, sample_rate=rate, samples=0)
-            writer = transcriptions.writer(who, mid, rec['id'])
+            single_speaker = ws.query_params.get('single_speaker') == '1'
+            writer = transcriptions.writer(who, mid, rec['id'], single_speaker=single_speaker)
             answers = BrowserMeetingAnswers(bots, who, mid, rec['id'], send, validate)
             phase = 'connecting' if settings.stt_provider != 'mock' else 'unverified'
-            rec['transcription'] = transcriptions.state(who, mid, rec['id'], phase=phase, message='')
+            rec['transcription'] = transcriptions.state(who, mid, rec['id'], phase=phase, message='',
+                single_speaker=single_speaker)
             if settings.stt_provider != 'mock':
                 live = LiveTranscription(lambda: create_meeting_stt(settings, rate), rate, consume, live_state)
+                live.speaker_labels = not single_speaker
                 live.start()
             else:
                 await send({'type': 'warning', 'message': 'Demo mode saves audio but does not transcribe.'})

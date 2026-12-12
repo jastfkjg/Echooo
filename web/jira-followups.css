@@ -18,22 +18,50 @@
 .jf-actions .meeting-text-button,.jf-error .meeting-text-button,.jf-comment-link {
   display:inline-flex;align-items:center;min-height:36px;font-size:13px;color:var(--accent)
 }
-.jf-actions [data-jf=copy] {font-weight:580}
-.jf-actions [data-jf=dismiss] {color:var(--muted)}
+.jf-status {
+  color:var(--muted);background:var(--soft);padding:3px 7px;border-radius:6px;
+  line-height:1.35;font-size:12px;font-weight:550
+}
+.jf-status.active {color:color-mix(in srgb,var(--dot-blue) 70%,var(--fg));background:color-mix(in srgb,var(--dot-blue) 12%,var(--panel))}
+.jf-status.done {color:var(--accent);background:var(--meeting-tint)}
+.jf-kind {font-size:12px;letter-spacing:.035em;font-weight:610;color:var(--accent)}
+.jf-meta {gap:4px 10px;min-height:26px}
+.jf-options {position:relative;margin:0 0 0 auto}
+.jf-options>summary {
+  display:grid;place-items:center;list-style:none;border-radius:7px;cursor:pointer;width:34px;height:34px;min-height:34px;padding:0
+}
+.jf-options>summary::-webkit-details-marker {display:none}
+.jf-options>summary:is(:hover,:focus-visible),.jf-options[open]>summary {background:var(--hover);color:var(--fg)}
+.jf-options>summary:focus-visible {outline:2px solid var(--accent)}
+.jf-options>div {
+  position:absolute;z-index:4;right:0;top:100%;padding:4px;width:158px;
+  background:var(--panel);border:1px solid var(--line);border-radius:10px;
+  box-shadow:0 6px 18px #1225111a
+}
+.jf-options button.meeting-text-button {display:block;text-align:left;color:var(--fg);font-size:14px;width:100%;min-height:38px;padding:6px 10px;border-radius:6px}
+.jf-options button.meeting-text-button:hover {background:var(--hover);text-decoration:none}
+#jira-live-followups article:has(.jf-exclude:not([hidden])) .jf-options {display:none}
+#jira-live-followups .jf-actions {gap:4px 12px;margin-top:10px}
+.jf-actions svg {width:16px;height:16px;stroke-width:1.9}
+.jf-actions [data-jf=copy].btn {
+  display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:580;color:var(--accent);
+  padding:6px 10px;min-height:36px;border:1px solid transparent;border-radius:8px;background:var(--meeting-tint)
+}
+.jf-actions [data-jf=copy].btn:hover {background:color-mix(in srgb,var(--accent) 16%,var(--panel))}
+.jf-actions [data-jf=asked] {gap:4px;font-weight:550}
+.jf-actions [data-jf=source] {color:var(--muted)}
+.jf-actions:empty {display:none}
 .jf-posted {color:var(--accent);font-weight:550}
 .jf-comment-link:hover {text-decoration:underline;text-underline-offset:3px}
 .jf-warning,.jf-error {color:var(--warning);font-size:13px;line-height:1.5}
 .jf-error .meeting-text-button {margin-left:6px}
 #jira-live-followups .jf-title {font-size:13px;font-weight:450;color:var(--muted);margin-bottom:7px}
 #jira-live-followups article {padding-bottom:3px}
-#jira-live-followups details {margin:0}
-#jira-live-followups details>summary {
+#jira-live-followups>details {margin:0}
+#jira-live-followups>details>summary {
   color:var(--accent);cursor:pointer;font-weight:520;font-size:13px;line-height:20px;padding:9px 0
 }
 #jira-live-followups details article {padding-top:8px;border-top:1px solid var(--line)}
-.meeting-ended #panel-transcript>#jira-live-followups {width:100%;max-width:800px;margin:0 auto 20px}
-.meeting-ended #jira-live-followups [data-jf=summary] {min-height:42px;font-size:14px;color:var(--accent)}
-.meeting-ended #jira-live-followups [data-jf=summary]::after {content:"→";margin-left:5px}
 #jira-summary-followups {margin:0 0 24px;padding-bottom:12px;border-bottom:1px solid var(--line);scroll-margin-top:calc(var(--meeting-nav-height,55px) + 16px)}
 #jira-summary-followups:has(+#summary-items[hidden]) {margin-bottom:4px;border-bottom:none}
 #jira-summary-followups article {display:flex;align-items:center;gap:10px 28px}
@@ -49,6 +77,45 @@
 .jf-review .ar-body textarea[readonly] {color:var(--muted);background:var(--soft)}
 .jf-review .ar-body .form-field {margin-bottom:20px}
 .jf-review .ar-body .form-field small {display:block;margin-top:6px}
+#jira-summary-followups:focus {outline:none}
+#jira-summary-followups .jf-overflow {margin:8px 0 0;border-top:1px solid var(--line)}
+#jira-summary-followups .jf-overflow summary {cursor:pointer;color:var(--accent);padding:12px 0;font-size:14px;font-weight:550}
+#jira-summary-followups .jf-title {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#jira-summary-followups .jf-meta {margin-bottom:3px}
+#jira-summary-followups article[data-jf-action-id] {padding-bottom:6px}
+.jf-exclude {padding:12px 0 0;border-top:1px solid var(--line);margin-top:6px}
+.jf-exclude p {font-size:14px;line-height:1.45;margin:0}
+#jira-live-followups article:has(.jf-exclude:not([hidden]))>.jf-actions {display:none}
+.jf-exclude [data-jf=wrong_ticket] {color:var(--danger);font-weight:550}
+.jf-review:has([data-jf=next]) {inset:0;margin:auto;height:fit-content;border-radius:14px;width:min(420px,calc(100% - 32px))}
+.jf-review:has([data-jf=next]) .ar-body {flex:none;padding:8px 26px}
+.jf-review:has([data-jf=next]) .ar-body:empty {display:none}
+#jira-summary-followups article>.btn {min-width:150px}
+.jf-receipts {margin:0}
+.jf-receipts summary {cursor:pointer;font-size:14px;color:var(--muted);padding:12px 0}
+.jf-receipts[open] summary,.jf-receipts summary:hover {color:var(--accent)}
+.meeting-reader-toolbar:has([data-filter][aria-pressed=true])~#panel-summary .jf-receipts {display:none}
+.jf-actions .meeting-text-button:hover {color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+.jf-review .jf-compare {margin-bottom:20px;padding:14px;border-radius:8px;background:var(--soft)}
+.jf-compare p {margin:7px 0;font-size:14px;white-space:pre-wrap}
+.jf-compare button {color:var(--accent);font-size:14px;min-height:32px}
+.jf-review .check {line-height:1.5;font-size:14px}
+.jf-review .ar-retry button {min-height:40px}
+.jf-review .ar-footer .meeting-warning {overflow-wrap:anywhere}
+#jira-question-count {display:none}
+#jira-questions {
+  position:fixed;inset:auto 0 0;margin:0 auto;width:min(560px,100%);max-width:100%;max-height:80dvh;
+  padding:20px 20px max(16px,env(safe-area-inset-bottom));border:0;border-radius:18px 18px 0 0;
+  background:var(--panel);color:var(--fg);overscroll-behavior:contain
+}
+#jira-questions::backdrop {background:var(--drawer-overlay)}
+#jira-questions [data-close-questions] {
+  position:absolute;right:9px;top:8px;width:44px;height:44px;color:var(--muted);font-size:22px
+}
+@media(prefers-reduced-motion:no-preference){
+  #jira-questions[open] {animation:jf-slide .16s ease-out}
+  @keyframes jf-slide {from {transform:translateY(30px);opacity:0}}
+}
 @media(min-width:901px){
   .meeting-agent-work section:not([hidden])~#jira-live-followups,
   #jira-live-followups:not([hidden]) + :is(#meeting-inline-actions,#meeting-interventions) {
@@ -56,16 +123,21 @@
   }
 }
 @media(max-width:900px){
-  .meeting-workspace:not(.meeting-ended) #jira-live-followups {
-    order:-1;margin:0 0 16px;padding:13px 14px 7px;border-radius:12px;background:var(--sidebar)
+  .meeting-agent-work #jira-live-followups {display:none}
+  .meeting-reader-toolbar:has(#tab-transcript[aria-selected=true]) #jira-question-count:not([hidden]) {
+    display:inline-flex;align-items:center;justify-content:center;
+    padding:6px 9px;min-height:36px;white-space:nowrap;font-size:13px;font-weight:560;
+    color:var(--accent);background:var(--meeting-tint);border-radius:8px
   }
   #jira-live-followups h2 {font-size:15px;margin-bottom:3px}
   .jf-review .ar-body textarea {font-size:16px}
-  .jf-actions .meeting-text-button,.jf-meta .ar-key,.jf-comment-link {min-height:40px}
+  .jf-actions .meeting-text-button,.jf-actions [data-jf=copy].btn,.jf-meta .ar-key,.jf-comment-link,
+  .jf-options button.meeting-text-button,.jf-options>summary {min-height:44px}
+  .jf-options>summary {width:44px}
 }
 @media(max-width:600px){
-  .meeting-ended #jira-live-followups [data-jf=summary] {width:100%;min-height:44px}
   #jira-summary-followups article {display:block}
-  #jira-summary-followups article>.btn {min-height:44px;width:100%;margin:4px 0 6px}
-  #jira-live-followups .jf-actions {column-gap:14px}
+  #jira-summary-followups article>.btn {min-height:44px;width:100%;margin:10px 0 6px}
+  #jira-summary-followups article[data-jf-id]>.btn {margin-top:4px}
+  #jira-live-followups .jf-actions {column-gap:10px}
 }

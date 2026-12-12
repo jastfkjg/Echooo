@@ -52,7 +52,7 @@ async def _with_properties(cloud, who, binding, missing):
     return comments
 
 
-def _matches(comment, marker):
+def _marker(comment):
     props = comment.get('properties')
     if not isinstance(props, list):
         raise _incomplete()
@@ -66,11 +66,16 @@ def _matches(comment, marker):
                     or type(value.get('revision')) is not int):
                 raise _incomplete()
             found = value
-    return found == marker
+    return found
 
 
 async def find_comment(cloud, who, binding, issue_id, marker) -> str | None:
-    """Return None only after checking every visible comment on a consistent set of pages."""
+    found = await find_receipt(cloud, who, binding, issue_id, [marker])
+    return found[0] if found else None
+
+
+async def find_receipt(cloud, who, binding, issue_id, markers) -> tuple[str, dict] | None:
+    """Check all prior attempts in one bounded scan. Only a complete scan can return None."""
     path = f'issue/{segment(issue_id)}/comment'
     seen = set()
     total = None
@@ -94,13 +99,13 @@ async def find_comment(cloud, who, binding, issue_id, marker) -> str | None:
                 for cid, comment in comments.items():
                     if 'properties' not in comment:
                         missing.add(cid)
-                    elif _matches(comment, marker):
-                        return cid
+                    elif (marker := _marker(comment)) in markers:
+                        return cid, marker
                 if missing:
                     expanded = await _with_properties(cloud, who, binding, missing)
                     for cid, comment in expanded.items():
-                        if _matches(comment, marker):
-                            return cid
+                        if (marker := _marker(comment)) in markers:
+                            return cid, marker
                 seen.update(comments)
                 if len(seen) == total:
                     return None

@@ -22,8 +22,8 @@ function rowHTML(item) {
     ${outcome}</div>${action}</article>`;
 }
 
-export function mountInlineActions(root,{api,base,getPanel,openDraft,onRows=()=>{}}){
-  let items=[],expanded=false,signature=null,version=0,lastQuery=0,markup='';
+export function mountInlineActions(root,{api,base,getPanel,openDraft,onRows=()=>{},onError=()=>{}}){
+  let items=[],expanded=false,signature=null,version=0,lastQuery=0,markup='',scope;
   const body=root.querySelector('[data-items]'), title=root.querySelector('h2');
   function render(){
     root.hidden=getPanel()!=='transcript'||!items.length;
@@ -45,17 +45,26 @@ export function mountInlineActions(root,{api,base,getPanel,openDraft,onRows=()=>
     return row?.querySelector('button,a')||row;
   }
   async function update(meeting){
+    const destination=JSON.stringify([meeting.knowledge?.project_id,meeting.followups?.jira_review_scope]);
+    if(scope!==destination){
+      // Drop the old project's previews immediately, even if the replacement request fails.
+      if(scope!==undefined){items=[];expanded=false;onRows(items,false);}
+      scope=destination;
+      signature=null;
+    }
     render();
 
-    const next=JSON.stringify([meeting.knowledge?.project_id,meeting.finding_progress?.phase,meeting.finding_progress?.updating_recordings,
+    const next=JSON.stringify([meeting.status,meeting.finding_progress?.phase,meeting.finding_progress?.updating_recordings,
       (meeting.findings||[]).map(f=>[f.id,f.revision,f.evidence_current,f.superseded,f.replacement_pending])]);
     if(next===signature && Date.now()-lastQuery<8000)return;
     signature=next;lastQuery=Date.now();
     const request=++version;
     try{
       const entries=await api(base+'/action-inbox/surface');
-      if(request===version && root.isConnected){items=entries;onRows(items);render();}
-    }catch{if(request===version)signature=null;}
+      if(request===version && root.isConnected){items=entries;onRows(items,true);render();}
+    }catch{
+      if(request===version && root.isConnected){signature=null;onError();}
+    }
   }
   function apply(change){
     if(!change)return;

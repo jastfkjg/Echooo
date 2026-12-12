@@ -1,6 +1,6 @@
 import {recapContent, sectionChoices} from './recap-content.js?v=recap-layout-1';
 import {serverAudioURL} from './server-audio.js?v=1';
-import {mountJiraProgress,readingChoice} from './jira-progress.js?v=1';
+import {mountJiraProgress,readingChoice} from './jira-progress.js?v=4';
 
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ref=i=>({id:i.id,token:i.token});

@@ -26,6 +26,9 @@ FINAL = {'applied', *UNCONFIRMED}
 
 class Prepare(Input):
     revision: int = Field(default=0, ge=0)
+    binding: str | None = None
+    account_id: str | None = None
+    source_revision: int | None = Field(default=None, ge=1)
     refresh: bool = False
     target: str | None = Field(default=None, min_length=1, max_length=120)
     summary: str | None = Field(default=None, min_length=1, max_length=255)
@@ -33,11 +36,34 @@ class Prepare(Input):
     assignee: str | None = Field(default=None, max_length=160)
     query: str | None = Field(default=None, max_length=180)
 
+    def validate_context(self, binding, revision):
+        if ((self.binding is not None and self.binding != binding['id'])
+                or (self.account_id is not None and self.account_id != binding['account_id'])
+                or (self.source_revision is not None and self.source_revision != revision)):
+            raise Problem('The Jira connection, project or action changed. Review the latest details.', 409)
+
 
 def current_binding(r, mid):
     need(r.get(db.meetings, mid), 'Meeting')
     knowledge = one(r, db.meeting_knowledge, db.meeting_knowledge.c.meeting_id == mid)
     return display_binding(one(r, db.jira_projects, db.jira_projects.c.domain_id == knowledge['project_id'])) if knowledge else None
+
+
+def same_grant(r, binding, account_id):
+    if account_id is not None:
+        return binding['account_id'] == account_id
+    # Reconnecting preserves the original binding and its timestamp, but creates a new grant.
+    # Drafts from older releases can be reused only if that binding has never been reconnected.
+    account = r.get(db.jira_accounts, binding['account_id'])
+    return bool(account and binding['created_at'] >= account['created_at'])
+
+
+def draft_matches(r, row, binding, revision):
+    if not row or not binding or row['binding'] != binding['id'] or row['site_id'] != binding['site_id']:
+        return False
+    draft = row['draft']
+    return (draft.get('project', {}).get('id') == binding['project']['id']
+            and draft['source_revision'] == revision and same_grant(r, binding, draft.get('account_id')))
 
 
 def source(r, mid, fid, *, include_provisional=False):
@@ -166,9 +192,16 @@ class JiraChanges:
         with self.store.scope(who) as r:
             b = need(current_binding(r, mid), 'Jira project binding')
             f = source(r, mid, fid, include_provisional=include_provisional)
+            data.validate_context(b, f['revision'])
             old = change_for(r, fid)
             if (old and old['status'] in FINAL) or data.revision != (old['revision'] if old else 0):
                 raise Problem('This proposal changed. Refresh the meeting.', 409)
+            previous = None
+            if old and old['status'] in {'draft', 'failed'}:
+                if draft_matches(r, old, b, f['revision']):
+                    previous = old['draft'] if include_provisional else None
+                elif data.target or data.model_fields_set & {'summary', 'assignee', 'due', 'query'}:
+                    raise Problem('The project or action changed. Prepare a new draft before editing.', 409)
             linked = self.linked_issues(r, mid, b)[:8] if not data.target else []
         query = data.query if data.query is not None else f['statement']
         matches = await self.cloud.search(who, b, query)
@@ -177,10 +210,6 @@ class JiraChanges:
             prior = [item for item in await self.progress(who, b, linked) if not item.get('error')]
             seen = {item['id'] for item in prior}
             matches = prior + [item for item in matches if item['id'] not in seen]
-        previous = None
-        if (include_provisional and old and old['status'] in {'draft', 'failed'} and old['binding'] == b['id']
-                and old['draft']['source_revision'] == f['revision']):
-            previous = old['draft']
         if data.target:
             target, reason = data.target, 'Selected by the host.'
         elif previous and previous.get('before') and old['status'] == 'failed':
@@ -261,14 +290,15 @@ class JiraChanges:
         if unavailable_assignee:
             missing.append('Previous assignee unavailable')
         draft = dict(target=target, reason=reason, before=before, summary=summary, assignee=assignee,
-            person=person, due=due, source_revision=f['revision'], project=b['project'], site=b['url'],
+            person=person, due=due, source_revision=f['revision'], project=b['project'], site=b['url'], account_id=b['account_id'],
             issue_type=issue_type['name'], fields=fields, matches=[receipt(b, i) for i in matches], users=users,
             search_query=query, search_ids=search_ids, edited_fields=sorted(data.model_fields_set & {'summary', 'assignee', 'due'}),
             owner_hint=owner, deadline_hint=f['details'].get('deadline_text'), missing=missing,
             unsupported=unsupported)
         with self.store.scope(who) as r:
             current = need(current_binding(r, mid), 'Jira project binding')
-            if current['id'] != b['id'] or source(r, mid, fid, include_provisional=include_provisional)['revision'] != f['revision']:
+            if (current['id'] != b['id'] or current['account_id'] != b['account_id']
+                    or source(r, mid, fid, include_provisional=include_provisional)['revision'] != f['revision']):
                 raise Problem('The project or meeting action changed. Prepare the draft again.', 409)
             values = dict(binding=b['id'], site_id=b['site_id'], status='draft', draft=draft, result={})
             row = advance(r, old, **values) if old else r.add(db.jira_changes, meeting_id=mid,
@@ -284,7 +314,7 @@ class JiraChanges:
                 return public_change(advance(r, row, status='skipped'))
             b = need(current_binding(r, mid), 'Jira project binding')
             draft = row['draft']
-            if b['id'] != row['binding'] or source(r, mid, fid)['revision'] != draft['source_revision']:
+            if not draft_matches(r, row, b, source(r, mid, fid)['revision']):
                 raise Problem('The source or project changed. Prepare a new draft.', 409)
             if draft['target'] == 'choose' or draft['missing'] or draft['unsupported']:
                 raise Problem('Resolve the fields or choose a target before approval.', 409)
@@ -299,8 +329,7 @@ class JiraChanges:
                 raise Problem('The Jira issue changed. Refresh the draft and review the new values.', 409)
         # Claim a durable revision before sending a request, even across workers/restarts.
         with self.store.scope(who) as r:
-            if (need(current_binding(r, mid), 'Jira project binding')['id'] != row['binding']
-                    or source(r, mid, fid)['revision'] != draft['source_revision']):
+            if not draft_matches(r, row, current_binding(r, mid), source(r, mid, fid)['revision']):
                 raise Problem('The project or source changed. Prepare a new draft.', 409)
             row = advance(r, row, status='sending', result={'started_at': time.time()})
             r.log('jira.change_approved', finding_id=fid, change_id=row['id'], revision=revision,
