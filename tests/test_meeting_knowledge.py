@@ -61,6 +61,8 @@ def test_create_meeting_and_project_together(client):
     mid = response.json()['id']
     cfg = client.get(f'/api/meetings/{mid}/knowledge').json()
     assert (cfg['project_name'], cfg['goal']) == ('客服', 'Review escalations')
+    listed = client.get('/api/meetings').json()[0]
+    assert (listed['project_id'], listed['project_name']) == (cfg['project_id'], '客服')
     assert sum(d['name'] == '客服' for d in client.get('/api/domains').json()) == 1
     assert client.post('/api/meetings', json=body).status_code == 409
     assert client.post('/api/meetings', json={**body, 'new_project': {'name': '   '}}).status_code == 422

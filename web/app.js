@@ -3,7 +3,7 @@ import {mountAssistantVoice} from './assistant-voice-settings.js?v=1';
 let disposeAssistantVoice=()=>{};
 import {showMeetingDebug} from './meeting-debug.js?v=5';
 import { Voice } from './voice.js';
-import {showMeetings, leaveMeeting} from './meetings.js?v=meeting-layout-1';
+import {showMeetings, leaveMeeting} from './meetings.js?v=jira-followups-1';
 import {newProjectMeeting} from './meeting-project.js?v=meeting-layout-1';
 import { voiceControls, sessionHeader, updateVoiceUI } from './chat-ui.js';
 import {sessionStatus, filterSessions, privateContextForm, bindPrivateContext} from './session-ui.js?v=project-simple-3';
@@ -692,8 +692,8 @@ async function boot() {
   try{const auth=await api('/auth');if(!auth.user)authPage(auth.needs_setup);else{state.user=auth.user;await startOwner();}}catch(err){$('#app').innerHTML=empty('Unable to connect to the workspace',err.message);}
 }
 window.addEventListener('resize',()=>{const panel=$('#voice-options-panel');if(panel?.matches(':popover-open'))panel.hidePopover();});
-document.addEventListener('click',e=>{$$('.toolbar-menu[open]').filter(menu=>!menu.contains(e.target)).forEach(menu=>menu.open=false);const shell=$('.shell.menu-open');if(shell&&!e.target.closest('.sidebar,[data-action=menu]')){shell.classList.remove('menu-open');$('[data-action=menu]')?.setAttribute('aria-expanded','false');}});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'){$$('.toolbar-menu[open]').forEach(menu=>{menu.open=false;$('summary',menu)?.focus();});if($('#context-drawer')?.classList.contains('pinned')&&!$('#modal')?.open){$('#context-drawer').close();e.preventDefault();}$('.shell')?.classList.remove('menu-open');$('[data-action=menu]')?.setAttribute('aria-expanded','false');}});
+document.addEventListener('click',e=>{$$('.toolbar-menu[open],.meeting-detail .knowledge-nav[open]').filter(menu=>!menu.contains(e.target)).forEach(menu=>menu.open=false);const shell=$('.shell.menu-open');if(shell&&!e.target.closest('.sidebar,[data-action=menu]')){shell.classList.remove('menu-open');$('[data-action=menu]')?.setAttribute('aria-expanded','false');}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){$$('.toolbar-menu[open],.meeting-detail .knowledge-nav[open]').forEach(menu=>{menu.open=false;$('summary',menu)?.focus();});if($('#context-drawer')?.classList.contains('pinned')&&!$('#modal')?.open){$('#context-drawer').close();e.preventDefault();}$('.shell')?.classList.remove('menu-open');$('[data-action=menu]')?.setAttribute('aria-expanded','false');}});
 window.addEventListener('pagehide',disconnect);
 window.matchMedia('(max-width:1100px)').addEventListener('change',e=>{if(e.matches&&$('#context-drawer')?.classList.contains('pinned'))pinContext();});
 boot();

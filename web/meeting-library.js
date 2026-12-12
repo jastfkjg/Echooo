@@ -27,7 +27,7 @@ function row(m,project,inbox){
   return `<article class="meeting-library-row">
     <a class="meeting-library-link" href="#meetings/${id}">
       <time datetime="${date.toISOString()}" title="${esc(date.toLocaleString('en-US'))}">${timeLabel.format(date)}</time>
-      <h3><span title="${title}">${title}</span>${status}${inbox?.attendee?'<small title="Attendee">Attendee</small>':''}</h3>
+      <h3><span title="${title}">${title}</span>${status}${inbox?.attendee?'<span class="sr-only">Attendee</span>':''}</h3>
       <span class="library-project">${m.project_name?projectDot(project)+esc(m.project_name):''}</span>
     </a>
     ${inbox?.pending?`<button type="button" class="ar-library" data-review-actions="${id}" aria-label="Review action items for ${title}">${inbox.pending} to review <span aria-hidden="true">→</span></button>`:''}

@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import io
 import json
+import struct
 import wave
 import logging
 from collections import defaultdict
@@ -175,6 +176,7 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
             utterances = r.list(db.utterances, db.utterances.c.meeting_id == mid)
             review = followups.view(r, m, cfg, extracted['findings'], {u['id']: u for u in utterances})
             return {**m, 'knowledge': cfg, 'followups': review,
+                'jira_followups': app.state.jira_followups.view(r, m, utterances),
                 "recording": mid in captures, 'connector': bots.view(who, mid), 'transcription_available': transcriptions.available,
                 "utterances": [{**u, "user_edited": u["id"] in edited} for u in utterances],
                 "assistant_utterances": speech_transcript(r, mid, recordings),
@@ -246,6 +248,7 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
                     r.remove(db.meeting_minutes, minutes["id"])
             purge_findings(r, mid, ids)
             purge_interventions(r, mid, ids)
+            app.state.jira_followups.purge(r, mid, ids)
             app.state.service.purge_meeting_evidence(r, mid, ids)
             for event in r.list(db.meeting_agent_events, db.meeting_agent_events.c.meeting_id == mid,
                     db.meeting_agent_events.c.connection_id == 'browser-recording:' + rid):
@@ -718,15 +721,42 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
                 raise Problem("Pause recording before ending the meeting.", 409)
             r.change(db.meetings, mid, status="ended")
         findings.notify(owner(request), mid, None)
+        app.state.jira_followups.notify(owner(request), mid, immediate=True)
         return view(owner(request), mid)
+
+    def recording_for_meeting(r, mid, rid):
+        get(r, mid)
+        rec = need(r.get(db.recordings, rid), "Recording")
+        if rec["meeting_id"] != mid:
+            raise Problem("Recording is outside this meeting.", 404)
+        return rec
+
+    @app.get("/api/meetings/{mid}/recordings/{rid}/waveform")
+    def waveform(request: Request, mid: str, rid: str):
+        with store.scope(owner(request)) as r:
+            total = recording_for_meeting(r, mid, rid)["samples"]
+            if not total:
+                return []
+            # Stream PCM chunks in playback order. Bound sampling work even for multi-hour audio.
+            peaks = [0] * min(total, 256)
+            stride = (total + 65535) // 65536
+            part = db.audio_parts.c
+            chunks = select(part.pcm).where(
+                part.owner_id == r.owner, part.meeting_id == mid, part.recording_id == rid
+            ).order_by(part.sequence).execution_options(yield_per=32)
+            offset = 0
+            for chunk in r.c.execute(chunks).scalars():
+                frames = len(chunk) // 2
+                for i in range(-offset % stride, min(frames, total - offset), stride):
+                    bucket = (offset + i) * len(peaks) // total
+                    peaks[bucket] = max(peaks[bucket], abs(struct.unpack_from("<h", chunk, i * 2)[0]))
+                offset += frames
+            return peaks
 
     @app.get("/api/meetings/{mid}/recordings/{rid}/audio")
     async def audio(request: Request, mid: str, rid: str):
         with store.scope(owner(request)) as r:
-            get(r, mid)
-            rec = need(r.get(db.recordings, rid), "Recording")
-            if rec["meeting_id"] != mid:
-                raise Problem("Recording is outside this meeting.", 404)
+            rec = recording_for_meeting(r, mid, rid)
             parts = sorted(r.list(db.audio_parts, db.audio_parts.c.recording_id == rid), key=lambda p: p["sequence"])
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as wav:

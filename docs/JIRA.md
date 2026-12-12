@@ -41,6 +41,16 @@ Use **Continue meeting** or select previous meetings for the opening recap. In t
 
 The progress panel is private to the host. Echooo keeps it out of the automatic meeting chat recap. When the opening recap offers playback, choose **Read to meeting** or **Play on this device** and select **Jira progress · counts only** to hear the previewed totals and discussion suggestion. Echooo checks the counts again before reading. If they change, review the refreshed totals first.
 
+## Follow a ticket through the discussion
+
+With a live language model configured, Echooo compares saved speech and text notes with open tickets linked to the current meeting or its selected sources. It checks up to 60 recent links in the bound Jira project. It uses the ticket key, title, status, assignee and due date for context. Private chat, ticket descriptions and Jira comment history stay out of the matching prompt.
+
+**During the meeting**, a private **Jira follow-up** appears in **Transcript** when the discussion points to a specific ticket and leaves an important question open. Select **View evidence** to inspect the original passage, **Copy question** to ask it yourself, or **Dismiss** to stop suggestions for that ticket for the rest of this meeting. Echooo does not speak the question or send it to meeting chat. New discussion can retire an unanswered suggestion.
+
+**After the meeting**, open **Summary → Jira updates**. Echooo reviews the discussion again, including later corrections, for progress worth recording. Dismissing a live question does not dismiss a separate comment suggestion. Choose **Review update**, check the meeting excerpt and edit the comment. **Post comment** publishes the displayed text to Jira with the ticket's normal visibility. It leaves the workflow status and other fields unchanged. **Dismiss** skips the suggestion. A confirmed comment links the ticket to this meeting for future progress checks.
+
+Echooo checks the ticket and meeting evidence again before submitting. If the result is uncertain, choose **Check delivery** to look for the original comment receipt. Echooo never automatically resends a comment. If the receipt remains unavailable, open the ticket to check Jira directly. Posting requires permission to comment on that issue.
+
 ## Recover a submission
 
 If Jira finds new matches during confirmation, review the refreshed choices. A connection failure before submission lets you refresh the draft or keep the action locally. Refreshing preserves edits for the same new ticket or an unchanged existing ticket. If you switch tickets, review the new ticket's fields before confirming.

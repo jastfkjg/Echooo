@@ -127,7 +127,8 @@ export function mountInterventions(root,{api,base,refresh,showSource,openFinding
     localSpeech.sync(value);
     const progress=value.intervention_progress||{},items=value.interventions||[],ended=value.status==='ended';
     const tracked=unaskedTaskGaps(value.tracked_tasks||[],items);
-    root.hidden=!progress.available&&!items.length&&!tracked.length;
+    const empty=!value.recording&&!value.utterances?.length&&!progress.error;
+    root.hidden=(empty||ended||!progress.available)&&!items.length&&!tracked.length;
     const phaseMessage=!ended&&{
       checking:'Checking recent discussion…', waiting:'Waiting for a complete, stable sentence…',
       scheduled:'Waiting for the next discussion check…', unavailable:'Suggestions temporarily unavailable.',

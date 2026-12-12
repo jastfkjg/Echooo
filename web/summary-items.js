@@ -2,6 +2,7 @@ import {escapeJira as esc} from './jira-connections.js';
 import {findingContentHTML, findingEditorHTML, findingHistoryHTML, findingSpeakers, editedFindingStatement,
   evidenceHTML, needsReview} from './meeting-findings.js?v=meeting-outcomes-1';
 import {enhanceSelects} from './select.js';
+import {initials,meetingTime} from './meeting-transcript.js?v=meeting-layout-1';
 import {dateLabel,ticketFacts,ticketLink} from './jira-meeting.js';
 
 const sections=[
@@ -26,9 +27,9 @@ function held(f,m){
     (f.evidence||[]).some(e=>phase.updating_recordings?.includes(e.recording_id));
 }
 
-export function mountSummaryItems(root,{api,base,getMeeting,getScope,openDraft,openSource,refresh}){
+export function mountSummaryItems(root,{api,base,controls,getMeeting,getScope,openDraft,reviewGroup,openSource,refresh}){
   let meeting,actions=new Map(),filtered=false,editing=null,busy=false,signature='',disposed=false;
-  const groups=root.querySelector('[data-groups]'), filter=root.querySelector('[data-filter]');
+  const groups=root.querySelector('[data-groups]'), filter=controls.querySelector('[data-filter]');
   const status=root.querySelector('[role=status]'),error=root.querySelector('[role=alert]');
   const find=id=>meeting?.findings?.find(f=>f.id===id);
   const selectRow=id=>id && groups.querySelector('[data-fid="'+CSS.escape(id)+'"]');
@@ -51,9 +52,8 @@ export function mountSummaryItems(root,{api,base,getMeeting,getScope,openDraft,o
     if(ticket)main=ticketLink(ticket);
     else if(j?.status==='uncertain'||j?.status==='sending')main=btn('draft','Check delivery','btn');
     else if(!waiting && !f.superseded && f.status!=='rejected'){
-      if(j?.status==='ready')main=btn('draft','Review Jira draft →','btn result-jira-cta');
-      else if(pending && !f.evidence_current && f.can_refresh_evidence)main=btn('edit','Check changes','btn');
-      else if(pending && f.evidence_current)main=btn(d.resolved && !d.answer?'edit':'confirm',d.resolved?'Confirm answer':f.kind==='unresolved_question'?'Confirm question':'Confirm','btn');
+      if(pending && !f.evidence_current && f.can_refresh_evidence)main=btn('edit','Check changes','btn');
+      else if(pending && f.evidence_current && j?.status!=='ready')main=btn(d.resolved && !d.answer?'edit':'confirm',d.resolved?'Confirm answer':f.kind==='unresolved_question'?'Confirm question':'Confirm','btn');
     }
     const detail=ticket?ticketFacts(ticket):f.kind==='action_item'?[
       d.owner&&['Owner',d.owner],
@@ -63,24 +63,32 @@ export function mountSummaryItems(root,{api,base,getMeeting,getScope,openDraft,o
     const sources=evidenceHTML(f.evidence,f.id,d.speaker_names);
     const history=findingHistoryHTML((meeting.finding_reviews||[]).filter(r=>r.finding_id===f.id),f.id);
     const currentEdit=editing?.id===f.id;
+    const first=f.evidence.find(e=>(e.recording_id||'notes')===recording);
+    const stamp=first.recording_id?meetingTime(first.start_ms):'Note';
+    const jump=f.evidence_current?`<button class="result-jump" type="button" data-finding-source="${id}"
+      data-source-utterance="${esc(first.utterance_id)}" aria-label="Open transcript at ${stamp}">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 8v4m4-8v12m4-15v18m4-14v10m4-7v4"/></svg>${stamp}</button>`:'';
     const commands=[
+      j?.status==='ready'&&f.evidence_current&&!waiting?btn('draft','Review Jira draft'):'',
       pending&&!waiting&&(f.evidence_current||f.can_refresh_evidence)?btn('edit','Edit'):'',
       pending&&!waiting&&d.resolved?btn('keep_open','Keep open'):'',
       pending&&!waiting?btn('reject','Dismiss'):'',
       j?.status==='skipped'&&!waiting?btn('reopen','Review Jira draft'):'',
     ].join('');
+    const compact=label==='Confirmed'||label==='Confirmed · Open'||label==='Ready for Jira'||
+      ((allPending||j?.status==='ready')&&label==='Needs confirmation');
     return `<article data-fid="${id}" class="result-row" tabindex="-1">
       <div class="result-line"><div class="result-content">${findingContentHTML(f,'result-title')}
         ${d.resolved && d.answer?`<p class="result-answer"><b>${pending?'Suggested answer':'Answer'}</b> ${esc(d.answer)}</p>`:''}
-        ${!allPending||label!=='Needs confirmation'||detail.length?`<div class="result-meta">
-          ${allPending&&label==='Needs confirmation'?'':`<span class="result-state" data-tone="${isPending(f,j)?'pending':'saved'}">${esc(label)}</span>`}
-          ${detail.map(([name,value])=>`<span class="result-field">${esc(name)} <strong>${esc(value)}</strong></span>`).join('')}</div>`:''}</div>
+        ${!compact||detail.length?`<div class="result-meta">
+          ${compact?'':`<span class="result-state" data-tone="${isPending(f,j)?'pending':'saved'}">${esc(label)}</span>`}
+          ${detail.map(([name,value])=>`<span class="result-field">${name==='Owner'?`<span class="speaker-avatar" aria-hidden="true">${esc(initials(value))}</span><span class="sr-only">Owner</span>`:esc(name)} <strong>${esc(value)}</strong></span>`).join('')}</div>`:''}</div>
       ${!currentEdit && main?`<div class="result-primary">${main}</div>`:''}</div>
       ${currentEdit?`<form data-edit-form class="result-editor">${findingEditorHTML(editing)}
         <p role="status" data-edit-note></p><div class="result-edit-buttons"><button class="btn primary" type="submit">Save &amp; confirm</button>${btn('cancel','Cancel','btn')}</div></form>`:
-        `<details class="result-details" data-detail="details-${id}"><summary>Details</summary>
-          <div class="result-detail-body"><div class="result-detail-head"><h4>Transcript source</h4>${commands?`<div class="result-options">${commands}</div>`:''}</div>
-          ${sources||'<p>No excerpt available.</p>'}${history}</div></details>`}
+        `<div class="result-links">${jump}<details class="result-details" data-detail="details-${id}"><summary>Details</summary>
+          <div class="result-detail-body"><div class="result-detail-head"><h4>${esc(label)}</h4>${commands?`<div class="result-options">${commands}</div>`:''}</div>
+          ${sources||'<p>No excerpt available.</p>'}${history}</div></details></div>`}
     </article>`;
   }
   function lockForm(){
@@ -92,7 +100,7 @@ export function mountSummaryItems(root,{api,base,getMeeting,getScope,openDraft,o
     form.querySelectorAll('select,input,textarea,button').forEach(el=>{if(el.dataset.cmd!=='cancel')el.disabled=locked;});
     form.querySelector('[data-edit-note]').textContent=stale?'This item changed. Cancel and reopen it to see the latest version.':held(editing,meeting)?'The transcript is updating.':'';
   }
-  let recording,allPending=false;
+  let recording,allPending=false,draftIds=[];
   function render(m=getMeeting()){
     if(disposed)return;
     meeting=m;
@@ -102,19 +110,26 @@ export function mountSummaryItems(root,{api,base,getMeeting,getScope,openDraft,o
     root.hidden=items.length===0;
     const pendingCount=items.filter(f=>isPending(f,actions.get(f.id))).length;
     allPending=pendingCount>0 && pendingCount===items.length;
-    const total=root.querySelector('[data-pending-total]');
+    const total=controls.querySelector('[data-pending-total]');
     total.hidden=!allPending||filtered;
     total.textContent=allPending?`${pendingCount} to confirm`:'';
-    filter.hidden=!filtered && (pendingCount===0||allPending);
+    filter.hidden=!items.length||!filtered && (pendingCount===0||allPending);
     filter.setAttribute('aria-pressed',String(filtered));
     filter.disabled=busy||!!editing;
     if(editing && groups.querySelector('[data-edit-form]')){lockForm();return;}
     const visible=items.filter(f=>!filtered || isPending(f,actions.get(f.id)));
     const active=visible.filter(f=>!f.superseded&&f.status!=='rejected');
-    let html=sections.map(([kind,name])=>{
+    draftIds=active.filter(f=>f.kind==='action_item'&&f.evidence_current&&!f.replacement_pending&&
+      actions.get(f.id)?.status==='ready'&&!held(f,meeting)).map(f=>f.id);
+    const groupButton=draftIds.length?btn('batch',`Review ${draftIds.length} Jira draft${draftIds.length===1?'':'s'} →`,'btn primary review-drafts'):'';
+    const sectionHTML=([kind,name])=>{
       const selected=active.filter(f=>f.kind===kind);
-      return selected.length?`<section class="result-section" aria-label="${name}"><h3>${categoryIcon(kind)}<span>${name}</span>${selected.length>1?'<small>'+selected.length+'</small>':''}</h3><div class="result-entries">${selected.map(row).join('')}</div></section>`:'';
-    }).join('');
+      return selected.length?`<section class="result-section" aria-label="${name}"><h3>${categoryIcon(kind)}<span>${name}</span>${selected.length>1?'<small>'+selected.length+'</small>':''}</h3><div class="result-entries">${selected.map(row).join('')}</div>${kind==='action_item'?groupButton:''}</section>`:'';
+    };
+    const tasks=sectionHTML(sections[0]);
+    const outcomes=sections.slice(1).map(sectionHTML).join('');
+    let html=outcomes?`<div class="result-main">${outcomes}</div>`:'';
+    if(tasks)html+=`<div class="result-actions">${tasks}</div>`;
     const archive=visible.filter(f=>f.superseded||f.status==='rejected');
     if(archive.length)html+=`<details class="result-archive" data-detail="archived"><summary>Dismissed and superseded (${archive.length})</summary>${archive.map(row).join('')}</details>`;
     if(filtered&&!visible.length)html='<p class="muted">All items have been handled.</p>';
@@ -155,12 +170,13 @@ export function mountSummaryItems(root,{api,base,getMeeting,getScope,openDraft,o
     }catch(e){if(!disposed)error.textContent=e.message;}
     finally{busy=false;if(!disposed){root.setAttribute('aria-busy','false');lockForm();filter.disabled=!!editing;}}
   }
+  filter.onclick=()=>{
+    if(busy||editing)return;
+    filtered=!filtered;render();
+  };
   root.onclick=e=>{
-    if(e.target.closest('[data-filter]')){
-      if(busy||editing)return;
-      filtered=!filtered;render();return;
-    }
     const b=e.target.closest('button'),f=find(b?.closest('[data-fid]')?.dataset.fid);
+    if(b?.dataset.cmd==='batch'&&!busy){reviewGroup(draftIds,b);return;}
     if(!f||!b||busy)return;
     const cmd=b.dataset.cmd;
     if(b.dataset.findingSource){openSource(f,b.dataset.sourceUtterance||f.evidence[0]?.utterance_id);return;}
@@ -197,5 +213,5 @@ export function mountSummaryItems(root,{api,base,getMeeting,getScope,openDraft,o
   return {render,setActions(rows){actions=new Map(rows.map(x=>[x.id,x]));render();},
     clearFilter(){filtered=false;render();},focusTarget(id){const r=selectRow(id);return r?.querySelector('[data-ticket]')||r;},
     reveal(id){filtered=false;render();const r=selectRow(id);if(r){const archive=r.closest('.result-archive');if(archive)archive.open=true;r.focus({preventScroll:true});r.scrollIntoView({block:'center'});}},
-    dispose(){disposed=true;root.onclick=null;root.onsubmit=null;}};
+    dispose(){disposed=true;filter.onclick=null;root.onclick=null;root.onsubmit=null;}};
 }

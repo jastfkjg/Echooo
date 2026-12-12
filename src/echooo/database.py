@@ -285,7 +285,18 @@ jira_changes = owned_table("jira_changes", meeting_ref(),
     Column("revision", Integer, nullable=False), Column("status", String, nullable=False),
     Column("draft", JSON, nullable=False), Column("result", JSON, nullable=False))
 
-OWNED = [jira_oauth_states, jira_accounts, jira_projects, jira_changes, assistant_voice_settings, custom_voices, domains, sources, memories, versions, sessions, messages, proposals, actions, audit,
+jira_followups = owned_table("jira_followups", meeting_ref(),
+    Column("binding", String, nullable=False), Column("site_id", String, nullable=False),
+    Column("issue_id", String, nullable=False), Column("kind", String, nullable=False),
+    Column("state", String, nullable=False), Column("revision", Integer, nullable=False),
+    Column("proposal", JSON, nullable=False), Column("delivery", JSON, nullable=False),
+    constraints=(UniqueConstraint("meeting_id", "site_id", "issue_id", "kind"),))
+jira_followup_checks = owned_table("jira_followup_checks", meeting_ref(),
+    Column("stamp", String, nullable=False), Column("error", Text, nullable=False),
+    constraints=(UniqueConstraint("meeting_id"),))
+
+OWNED = [jira_oauth_states, jira_accounts, jira_projects, jira_changes, jira_followups, jira_followup_checks,
+    assistant_voice_settings, custom_voices, domains, sources, memories, versions, sessions, messages, proposals, actions, audit,
     meetings, recordings, audio_parts, utterances, meeting_sections, recording_summaries, recording_transcriptions, meeting_minutes, meeting_bots,
     meeting_agent_settings, meeting_agent_events, utterance_sources,
     meeting_knowledge, meeting_answer_sources, meeting_answer_checks, meeting_answer_traces, meeting_answer_triggers, meeting_proposal_links, meeting_speech, meeting_findings, meeting_finding_reviews, meeting_finding_progress,

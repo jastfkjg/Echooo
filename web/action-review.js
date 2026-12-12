@@ -16,7 +16,7 @@ export function mountActionReview({api, onChange, focusFallback, returnToItem=fa
     <div class="ar-body"></div><footer class="ar-footer" aria-live="polite"></footer>`;
   document.body.append(panel);
   const body=panel.querySelector('.ar-body'), footer=panel.querySelector('footer'), heading=panel.querySelector('h2');
-  let mid, item, staged, trigger, version=0, busy=false, sending=false, queue=[];
+  let mid, item, staged, trigger, version=0, busy=false, sending=false, queue=[], group=null;
   const base=()=>'/meetings/'+encodeURIComponent(mid);
   const path=()=>base()+'/action-inbox';
   const endpoint=action=>path()+'/'+encodeURIComponent(item.id)+'/'+action;
@@ -65,7 +65,7 @@ export function mountActionReview({api, onChange, focusFallback, returnToItem=fa
     const saved=result.status==='applied', t=result.result;
     const remaining=queue.filter(f=>f.id!==item.id && f.change_status!=='skipped').length;
     onChange(mid,remaining,result);
-    if(returnToItem) {
+    if(returnToItem && !group) {
       panel.close();
       return;
     }
@@ -95,8 +95,8 @@ export function mountActionReview({api, onChange, focusFallback, returnToItem=fa
     try {
       const items=await api(path()+(reopen?'?reopen='+encodeURIComponent(preferred):''));
       if(!current(run))return;
-      queue=items;
-      item=preferred?items.find(f=>f.id===preferred):items[0];
+      queue=group ? items.filter(f=>group.has(f.id)) : items;
+      item=preferred?queue.find(f=>f.id===preferred):queue[0];
       if(!item){
         show('Review action item','<p class="ar-message">No pending review for this action.</p>',button('close','Done','primary'));
         onChange(mid,items.length);
@@ -215,7 +215,8 @@ export function mountActionReview({api, onChange, focusFallback, returnToItem=fa
     const dest=trigger?.isConnected&&trigger.getClientRects().length?trigger:focusFallback?.(mid,item?.id);
     dest?.focus({preventScroll:true});
   };
-  return {open(id,title,from,preferred,reopen=false){
+  return {open(id,title,from,preferred,reopen=false,ids=null){
+    group=ids ? new Set(ids) : null;
     mid=id;trigger=from;
     panel.querySelector('[data-meeting]').textContent=title;
     panel.showModal();

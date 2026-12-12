@@ -1,18 +1,20 @@
 import {mountInlineActions} from './inline-actions.js?v=jira-review-1';
+import {mountJiraFollowups} from './jira-followups.js?v=1';
 import {mountActionReview} from './action-review.js?v=meeting-layout-1';
-import {showLibrary} from './meeting-library.js';
+import {showLibrary} from './meeting-library.js?v=meeting-layout-1';
+import {mountWaveform} from './meeting-waveform.js';
 import {answerSources,answerTriggers,answerLink} from './answer-sources.js?v=4';
 import {BrowserAnswerSpeech} from './browser-answer-speech.js?v=streaming-3';
-import {mountSummaryItems} from './summary-items.js?v=jira-review-1';
+import {mountSummaryItems} from './summary-items.js?v=meeting-layout-1';
 import {findPreviousFollowups} from './meeting-series.js?v=meeting-layout-1';
 import {mountFollowups} from './meeting-followups.js?v=jira-progress-1';
-import {mountInterventions} from './meeting-interventions.js?v=meeting-outcomes-1';
+import {mountInterventions} from './meeting-interventions.js?v=meeting-layout-1';
 import {editMeetingKnowledge, reviewMeetingUpdate, newProjectMeeting} from './meeting-project.js?v=meeting-layout-1';
 import {TranscriptUpdates} from './meeting-live.js?v=live-transcript-1';
 import {MeetingAudio} from './meeting-audio.js?v=browser-turns-1';
-import {groupTranscript, recordingContent, speakerName, transcriptMatches, searchParts, playingUtterance, minutesContent, transcriptRecords} from './meeting-transcript.js?v=meeting-transcript-9';
+import {initials,meetingTime,groupTranscript, recordingContent, speakerName, transcriptMatches, searchParts, playingUtterance, minutesContent, transcriptRecords} from './meeting-transcript.js?v=meeting-layout-1';
 const esc = (v='') => String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-export const meetingTime = ms => `${Math.floor(ms/60000)}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}`;
+export {meetingTime};
 let current;
 export function leaveMeeting(){current?.dispose();current=null;}
 
@@ -41,46 +43,282 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   const recordingLabel=rid=>rid==='notes'?'Meeting notes':`Recording ${meeting.recordings.findIndex(r=>r.id===rid)+1}`;
   const scope=rid=>`?recording_id=${encodeURIComponent(rid)}`;
   const textOf=u=>u.content.replace(/\s+/g,' ').trim();
-  shell(`<div class="heading meeting-heading"><div><a class="meeting-back" href="#meetings">← All meetings</a><div class="meeting-title-row"><h1>${esc(meeting.title)}</h1><p id="meeting-context"></p></div></div><div class="actions"><button class="btn" id="continue-meeting" hidden>Continue meeting</button><details class="meeting-menu"><summary aria-label="More meeting options">…</summary><div class="meeting-menu-items"><button id="project-tools">Prepare project updates</button><button id="summary-extract">Check for findings</button><button class="meeting-text-button" id="find-previous-followups" aria-haspopup="dialog" hidden>Find previous follow-ups</button><a id="previous-meeting-link" hidden>Open previous meeting</a><button id="meeting-project" aria-haspopup="dialog">Choose project</button><p id="meeting-knowledge-hint" class="muted" role="status" hidden></p><a href="#meetings/${esc(id)}/debug" target="_blank" rel="noopener">Debug</a><button id="meeting-end">End meeting</button></div></details></div></div>
+  shell(`<header class="meeting-top" data-nav-slot>
+    <a class="meeting-back" href="#meetings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg><span>Meetings</span></a>
+    <span id="meeting-context"><span>Recording</span><time></time></span>
+    <button class="btn" id="continue-meeting" hidden>Continue meeting</button>
+    <button class="btn" id="review-meeting" hidden></button>
+    <details class="meeting-menu meeting-assistant">
+      <summary title="Assistant settings" aria-label="Assistant settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3M12 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0M18 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/></svg></summary>
+      <div class="meeting-menu-items">
+        <div id="bot-agent-controls" hidden>
+          <label><input type="checkbox" id="bot-chat-enabled" role="switch"> Chat replies</label>
+          <label><input type="checkbox" id="bot-voice-enabled" role="switch"> Answer when called</label>
+        </div>
+        <div id="recording-answer-controls">
+          <label><input type="checkbox" role="switch" id="recording-answer-enabled" checked> Answer when called</label>
+          <p class="muted">Say “Echooo” followed by your question.</p>
+        </div>
+        <a href="#settings" target="_blank" rel="noopener">Voice settings ↗</a>
+      </div>
+    </details>
     <div class="meeting-controls" aria-label="Choose how to record">
-    <section class="meeting-capture" aria-label="Record audio"><div class="meeting-session-bar"><button class="btn primary" id="meeting-record" aria-haspopup="dialog" aria-controls="meeting-recording-dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"/></svg><span>Start recording</span></button></div><dialog id="meeting-recording-dialog" class="meeting-recording-dialog" aria-labelledby="meeting-recording-title"><div class="dialog-head"><h2 id="meeting-recording-title">Choose audio source</h2><button class="btn" id="close-meeting-recording">Cancel</button></div><div class="meeting-audio-choices"><button class="btn meeting-audio-choice" data-record-source="microphone" autofocus><strong>Microphone only</strong><span>Record your voice or an in-person meeting.</span></button><button class="btn meeting-audio-choice" data-record-source="tab"><strong>Tab + microphone</strong><span>Choose a Chrome tab and enable “Share tab audio”.</span></button></div></dialog><p id="capture-warning" class="meeting-warning" role="status"></p></section><section class="meeting-bot" aria-label="Online meeting"><div class="meeting-method-actions"><button class="btn" id="bot-join"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>Invite Echooo</button><button class="btn" id="bot-leave" hidden>Leave meeting</button><div id="bot-issue" class="meeting-connection-issue" hidden><button class="meeting-icon-button" id="bot-issue-toggle" aria-label="Connection warning" aria-describedby="bot-error" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10.3 4.9-8 14A2 2 0 0 0 4 22h16a2 2 0 0 0 1.7-3.1l-8-14a2 2 0 0 0-3.4 0Z" transform="translate(0 -2)"/><path d="M12 8v5m0 3h.01"/></svg></button><p id="bot-error" class="meeting-connection-popover" popover="auto" role="tooltip"></p></div></div><p id="bot-status" role="status" aria-live="polite" hidden></p></section>
+      <section class="meeting-capture" aria-label="Record audio">
+        <div class="meeting-session-bar">
+          <button class="btn primary" id="meeting-record" aria-haspopup="dialog" aria-controls="meeting-recording-dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"/></svg><span>Start recording</span></button>
+        </div>
+        <dialog id="meeting-recording-dialog" class="meeting-recording-dialog" aria-labelledby="meeting-recording-title">
+          <div class="dialog-head">
+            <h2 id="meeting-recording-title">Choose audio source</h2>
+            <button class="btn" id="close-meeting-recording">Cancel</button>
+          </div>
+          <div class="meeting-audio-choices">
+            <button class="btn meeting-audio-choice" data-record-source="microphone" autofocus><strong>Microphone only</strong><span>Record your voice or an in-person meeting.</span></button>
+            <button class="btn meeting-audio-choice" data-record-source="tab"><strong>Tab + microphone</strong><span>Choose a Chrome tab and enable “Share tab audio”.</span></button>
+          </div>
+        </dialog>
+      </section>
+      <section class="meeting-bot" aria-label="Online meeting">
+        <div class="meeting-method-actions">
+          <button class="btn" id="bot-join"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>Invite Echooo</button>
+          <button class="btn" id="bot-leave" aria-label="Leave meeting" hidden><span>Leave<span class="leave-suffix"> meeting</span></span></button>
+          <div id="bot-issue" class="meeting-connection-issue" hidden>
+            <button class="meeting-icon-button" id="bot-issue-toggle" aria-label="Connection warning" aria-describedby="bot-error" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10.3 4.9-8 14A2 2 0 0 0 4 22h16a2 2 0 0 0 1.7-3.1l-8-14a2 2 0 0 0-3.4 0Z" transform="translate(0 -2)"/><path d="M12 8v5m0 3h.01"/></svg></button>
+            <p id="bot-error" class="meeting-connection-popover" popover="auto" role="tooltip"></p>
+          </div>
+        </div>
+      </section>
     </div>
-    <section id="meeting-followups" class="meeting-followups" aria-label="Meeting follow-ups" hidden></section>
-    <section id="jira-progress" class="jira-progress" aria-label="Jira progress from previous meetings" hidden></section>
-    <section class="meeting-assistant" aria-labelledby="meeting-assistant-title"><div class="meeting-section-heading"><h2 id="meeting-assistant-title">Assistant</h2><div id="bot-agent-controls" class="meeting-agent-controls" hidden><label><input type="checkbox" id="bot-chat-enabled"> Chat replies</label><label><input type="checkbox" id="bot-voice-enabled"> Answer when called</label><button class="btn" id="bot-stop">Stop speaking</button></div><div class="meeting-agent-controls" id="recording-answer-controls"><label><input type="checkbox" role="switch" id="recording-answer-enabled" checked> Answer when called</label><button class="btn" id="recording-answer-stop" disabled hidden>Stop speaking</button></div><a class="meeting-icon-button meeting-voice-settings" href="#settings" target="_blank" rel="noopener" aria-label="Voice settings" title="Voice settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 1.72l-.12.86a2 2 0 0 1-1.18 1.52l-.2.1a2 2 0 0 1-1.9-.18l-.7-.54a2 2 0 0 0-2.64.66l-.22.38a2 2 0 0 0 .64 2.64l.7.54a2 2 0 0 1 .72 1.76v.22a2 2 0 0 1-.72 1.76l-.7.54a2 2 0 0 0-.64 2.64l.22.38a2 2 0 0 0 2.64.66l.7-.54a2 2 0 0 1 1.9-.18l.2.1a2 2 0 0 1 1.18 1.52l.12.86a2 2 0 0 0 2 1.72h.44a2 2 0 0 0 2-1.72l.12-.86a2 2 0 0 1 1.18-1.52l.2-.1a2 2 0 0 1 1.9.18l.7.54a2 2 0 0 0 2.64-.66l.22-.38a2 2 0 0 0-.64-2.64l-.7-.54a2 2 0 0 1-.72-1.76v-.22a2 2 0 0 1 .72-1.76l.7-.54a2 2 0 0 0 .64-2.64l-.22-.38a2 2 0 0 0-2.64-.66l-.7.54a2 2 0 0 1-1.9.18l-.2-.1a2 2 0 0 1-1.18-1.52l-.12-.86A2 2 0 0 0 12.22 2Z"/><circle cx="12" cy="12" r="3"/></svg></a></div><div id="recording-answer-body"><p id="recording-answer-status" role="status" aria-live="polite" hidden></p><div id="recording-answer-content" hidden><p class="meeting-response-label">Latest response</p><p id="recording-answer-text" class="meeting-agent-answer" hidden></p><button class="meeting-text-button" id="recording-answer-sources" hidden>View answer & sources</button> <button class="meeting-text-button" id="recording-answer-expand" aria-expanded="false" aria-controls="recording-answer-text" hidden>Show more</button></div></div></section>
-    <div class="meeting-reader-toolbar"><div class="meeting-navigation"><div role="tablist" aria-label="Meeting content"><button id="tab-transcript" role="tab" aria-selected="true" aria-controls="panel-transcript" data-panel="transcript">Transcript</button><button id="tab-summary" role="tab" aria-selected="false" aria-controls="panel-summary" tabindex="-1" data-panel="summary">Summary</button></div><div class="meeting-recording-tools"><span id="single-recording"></span><label class="meeting-recording-select" for="recording-picker"><span class="sr-only">Selected recording</span><select id="recording-picker"></select></label><button class="meeting-search-toggle" id="meeting-search-toggle" aria-label="Search transcript" title="Search transcript" aria-expanded="false" aria-controls="meeting-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></button><details class="meeting-menu" id="recording-menu"><summary aria-label="Transcript and recording options">…</summary><div class="meeting-menu-items"><button id="meeting-activity" aria-haspopup="dialog" aria-controls="meeting-activity-dialog">Messages & activity</button><button id="meeting-text">Add text note</button><button id="meeting-reprocess">Reprocess full recording</button><div id="recording-options"></div></div></details></div></div>
-    <div class="meeting-processing"><div class="meeting-health"><p id="capture-status" role="status" class="sr-only"></p><p id="transcription-status" role="status"></p></div><button class="meeting-text-button" id="meeting-repair">Retry repair</button></div>
-      <div class="meeting-search" id="meeting-search" hidden><label class="sr-only" for="transcript-search">Search transcript</label><div class="meeting-search-controls"><input type="search" id="transcript-search" maxlength="200" placeholder="Search this conversation" autocomplete="off" aria-describedby="transcript-search-status"><button class="btn subtle" id="search-prev" aria-label="Previous matching passage" disabled>↑</button><button class="btn subtle" id="search-next" aria-label="Next matching passage" disabled>↓</button><button class="btn subtle" id="search-clear" disabled>Clear</button><button class="btn subtle" id="search-close" aria-label="Close search" title="Close search">×</button></div><p id="transcript-search-status" role="status" aria-live="polite"></p></div>
-      <div class="meeting-live-controls"><span id="meeting-read-status" role="status"></span><button class="btn" id="meeting-latest" hidden>Back to live ↓</button><label class="meeting-follow"><input type="checkbox" id="meeting-follow" checked> Follow live</label></div>
+    <details class="meeting-menu">
+      <summary aria-label="More meeting options">…</summary>
+      <div class="meeting-menu-items">
+        <button id="continue-from-menu" hidden>Continue meeting</button>
+        <button id="project-tools">Prepare project updates</button>
+        <button id="summary-extract">Check for findings</button>
+        <button class="meeting-text-button" id="find-previous-followups" aria-haspopup="dialog" hidden>Find previous follow-ups</button>
+        <a id="previous-meeting-link" hidden>Open previous meeting</a>
+        <button id="meeting-project" aria-haspopup="dialog">Choose project</button>
+        <p id="meeting-knowledge-hint" class="muted" role="status" hidden></p>
+        <a href="#meetings/${esc(id)}/debug" target="_blank" rel="noopener">Debug</a>
+        <button id="meeting-end">End meeting</button>
+      </div>
+    </details>
+  </header>
+  <div class="meeting-title-row">
+    <h1>${esc(meeting.title)}</h1>
+  </div>
+  <div class="meeting-meta">
+    <span id="meeting-project-label" hidden></span>
+    <time>${esc(new Date(meeting.created_at*1000).toLocaleString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}))}</time>
+    <span id="meeting-speakers" hidden></span>
+  </div>
+  <p id="capture-warning" class="meeting-warning" role="status"></p>
+  <p id="bot-status" role="status" aria-live="polite" hidden></p>
+  <button class="btn" id="bot-stop" hidden>Stop speaking</button>
+  <button class="btn" id="recording-answer-stop" disabled hidden>Stop speaking</button>
+  <section class="meeting-assistant-response">
+    <div id="recording-answer-body">
+      <p id="recording-answer-status" role="status" aria-live="polite" hidden></p>
+      <div id="recording-answer-content" hidden>
+        <p class="meeting-response-label">Latest response</p>
+        <p id="recording-answer-text" class="meeting-agent-answer" hidden></p>
+        <button class="meeting-text-button" id="recording-answer-sources" hidden>View answer & sources</button>
+        <button class="meeting-text-button" id="recording-answer-expand" aria-expanded="false" aria-controls="recording-answer-text" hidden>Show more</button>
+      </div>
     </div>
-    <section id="panel-transcript" role="tabpanel" aria-labelledby="tab-transcript" class="meeting-transcript-section">
-      <button id="return-to-answer" class="btn" hidden>← Back to answer</button><h2 id="transcript-heading" class="sr-only" tabindex="-1">Conversation</h2>
-
-      <div class="meeting-feed" aria-label="Conversation transcript"><div id="meeting-transcript"></div><article id="meeting-draft" class="meeting-paragraph meeting-draft" hidden><div class="paragraph-meta"><span id="draft-speaker">Listening</span><span class="paragraph-time">Transcribing…</span></div><p id="meeting-partial" class="meeting-prose"></p></article><div id="meeting-live-anchor"></div></div>
-
-    </section>
-    <section id="panel-summary" role="tabpanel" aria-labelledby="tab-summary" hidden><div class="meeting-minutes-reader"><section class="summary-overview" aria-labelledby="summary-overview-title"><div class="meeting-section-heading summary-heading"><h2 id="summary-overview-title">Overview</h2><div class="actions"><button class="btn" id="meeting-analyze">Generate summary</button><details class="meeting-menu" id="summary-menu" hidden><summary aria-label="Summary options">…</summary><div class="meeting-menu-items"><button id="meeting-regenerate">Regenerate summary</button></div></details></div></div><p class="meeting-summary-coverage" id="meeting-summary-coverage"></p><p id="meeting-summary-status" class="meeting-summary-status" role="status"></p><div id="meeting-minutes"></div></section>
-      <section id="summary-items" aria-label="Meeting results" hidden><div class="outcomes-heading"><h2>Meeting outcomes</h2><span class="pending-total" data-pending-total hidden></span><button class="btn" type="button" data-filter aria-pressed="false">Needs confirmation</button></div><p class="sr-only" role="status"></p><p class="meeting-warning" role="alert"></p><div data-groups></div></section><div id="meeting-discussion"></div><section id="meeting-project-updates" class="meeting-project-updates" hidden><div class="meeting-section-heading"><h2>Project updates</h2><button class="btn" id="prepare-project-updates">Prepare updates</button></div><p class="muted">Review before saving to the project.</p><p id="project-updates-status" role="status"></p><div id="project-update-list"></div></section></div></section>
-    <dialog id="meeting-activity-dialog" class="meeting-activity-dialog" aria-labelledby="meeting-activity-title"><div class="dialog-head"><div><h2 id="meeting-activity-title">Messages & activity</h2></div><button class="btn" id="close-meeting-activity" autofocus aria-label="Close messages and activity">Close</button></div><div class="meeting-activity-body"><details class="inline-help"><summary>Meeting help</summary><p id="bot-help" class="muted"></p></details><details id="meeting-audio-help" class="meeting-audio-help"><summary>Recording tips</summary><p class="muted">For online meetings or videos, open the meeting or video in a Chrome tab before starting. Your microphone records your voice.</p></details><p class="meeting-activity-privacy">Private replies stay here and out of meeting notes.</p><section id="bot-agent-history" class="meeting-agent-history"><h3>Recent exchanges</h3><ol id="bot-agent-events"></ol></section><p id="meeting-activity-empty" class="meeting-placeholder">No messages yet.</p></div></dialog>
-    <dialog id="meeting-answer-dialog" class="meeting-source-dialog" aria-labelledby="meeting-answer-title"><div class="dialog-head"><h2 id="meeting-answer-title">Direct answer</h2><button class="btn" id="close-meeting-answer">Close</button></div><div id="meeting-answer-detail"></div></dialog>
-    <dialog id="meeting-source-dialog" class="meeting-source-dialog" aria-labelledby="meeting-source-title"><div class="dialog-head"><h2 id="meeting-source-title">Supporting conversation</h2><button class="btn" id="close-meeting-source" aria-label="Close source">Close</button></div><p id="meeting-source-point"></p><div id="meeting-source-passages"></div></dialog>
-    <section class="meeting-player-wrap" aria-label="Recording player">
-      <audio id="meeting-player" preload="metadata"></audio>
-      <div class="playback-strip">
-        <button id="play-toggle" aria-label="Play recording" aria-describedby="meeting-player-label"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="play-symbol" d="M5 3.5 16 10 5 16.5z"/><path class="pause-symbol" d="M5 4h3.5v12H5zm6.5 0H15v12h-3.5z"/></svg></button>
-        <span class="playback-clock"><strong id="play-elapsed">0:00</strong> / <span id="play-duration">0:00</span></span>
+  </section>
+  <section id="meeting-followups" class="meeting-followups" aria-label="Meeting follow-ups" hidden></section>
+  <section id="jira-progress" class="jira-progress" aria-label="Jira progress from previous meetings" hidden></section>
+  <div class="meeting-reader-toolbar">
+    <div class="meeting-navigation">
+      <div role="tablist" aria-label="Meeting content">
+        <button id="tab-transcript" role="tab" aria-selected="true" aria-controls="panel-transcript" data-panel="transcript">Transcript</button>
+        <button id="tab-summary" role="tab" aria-selected="false" aria-controls="panel-summary" tabindex="-1" data-panel="summary">Summary</button>
+      </div>
+      <div class="meeting-recording-tools">
+        <div class="meeting-live-controls">
+          <span id="meeting-read-status" class="sr-only" role="status"></span>
+          <button class="btn" id="meeting-latest" hidden>Back to live ↓</button>
+          <label class="meeting-follow"><input type="checkbox" id="meeting-follow" checked> <span>Follow<span class="follow-suffix"> live</span></span></label>
+        </div>
+        <span id="single-recording" class="sr-only"></span>
+        <label class="meeting-recording-select" for="recording-picker"><span class="sr-only">Selected recording</span><select id="recording-picker"></select></label>
+        <button class="meeting-search-toggle" id="meeting-search-toggle" aria-label="Search transcript" title="Search transcript" aria-expanded="false" aria-controls="meeting-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>Search transcript</span></button>
+        <div class="outcomes-heading" hidden>
+          <span class="pending-total" data-pending-total hidden></span>
+          <button class="btn" type="button" data-filter aria-controls="summary-items" aria-pressed="false">Needs review</button>
+        </div>
+        <details class="meeting-menu" id="recording-menu">
+          <summary aria-label="Transcript and recording options">…</summary>
+          <div class="meeting-menu-items">
+            <button id="meeting-activity" aria-haspopup="dialog" aria-controls="meeting-activity-dialog">Messages & activity</button>
+            <button id="meeting-text">Add text note</button>
+            <button id="meeting-reprocess">Reprocess full recording</button>
+            <div id="recording-options"></div>
+          </div>
+        </details>
+      </div>
+    </div>
+    <div class="meeting-processing">
+      <div class="meeting-health">
+        <p id="capture-status" role="status" class="sr-only"></p>
+        <p id="transcription-status" role="status"></p>
+      </div>
+      <button class="meeting-text-button" id="meeting-repair">Retry repair</button>
+    </div>
+    <div class="meeting-search" id="meeting-search" hidden>
+      <label class="sr-only" for="transcript-search">Search transcript</label>
+      <div class="meeting-search-controls">
+        <input type="search" id="transcript-search" maxlength="200" placeholder="Search this conversation" autocomplete="off" aria-describedby="transcript-search-status">
+        <button class="btn subtle" id="search-prev" aria-label="Previous matching passage" disabled>↑</button>
+        <button class="btn subtle" id="search-next" aria-label="Next matching passage" disabled>↓</button>
+        <button class="btn subtle" id="search-clear" disabled>Clear</button>
+        <button class="btn subtle" id="search-close" aria-label="Close search" title="Close search">×</button>
+      </div>
+      <p id="transcript-search-status" role="status" aria-live="polite"></p>
+    </div>
+  </div>
+  <section id="panel-transcript" role="tabpanel" aria-labelledby="tab-transcript" class="meeting-transcript-section">
+    <button id="return-to-answer" class="btn" hidden>← Back to answer</button>
+    <h2 id="transcript-heading" class="sr-only" tabindex="-1">Conversation</h2>
+    <div class="meeting-feed" aria-label="Conversation transcript">
+      <div id="meeting-transcript"></div>
+      <article id="meeting-draft" class="meeting-paragraph meeting-draft" hidden>
+        <div class="paragraph-meta">
+          <span id="draft-speaker">Listening</span><span class="paragraph-time">Transcribing…</span>
+        </div>
+        <p id="meeting-partial" class="meeting-prose"></p>
+      </article>
+      <div id="meeting-live-anchor"></div>
+    </div>
+    <details class="meeting-agent-work" open>
+      <summary>Actions and suggestions</summary>
+      <section id="jira-live-followups" aria-label="Private Jira follow-ups" hidden></section>
+      <section id="meeting-interventions" class="meeting-interventions" aria-label="Private suggested questions" hidden></section>
+      <section id="meeting-inline-actions" aria-labelledby="inline-action-heading" hidden>
+        <h2 id="inline-action-heading">Action item</h2>
+        <div data-items></div>
+        <span class="sr-only" role="status" data-action-status></span>
+      </section>
+    </details>
+  </section>
+  <section id="panel-summary" role="tabpanel" aria-labelledby="tab-summary" hidden>
+    <div class="meeting-minutes-reader">
+      <section id="jira-summary-followups" aria-label="Jira updates" tabindex="-1" hidden></section>
+      <section id="summary-items" aria-label="Meeting results" hidden>
+        <h2 class="sr-only">Meeting outcomes</h2>
+        <p class="sr-only" role="status"></p>
+        <p class="meeting-warning" role="alert"></p>
+        <div data-groups></div>
+      </section>
+      <details class="summary-overview" open>
+        <summary>Overview</summary>
+        <div class="meeting-section-heading summary-heading">
+          <div class="actions">
+            <button class="btn" id="meeting-analyze">Generate summary</button>
+            <details class="meeting-menu" id="summary-menu" hidden>
+              <summary aria-label="Summary options">…</summary>
+              <div class="meeting-menu-items">
+                <button id="meeting-regenerate">Regenerate summary</button>
+              </div>
+            </details>
+          </div>
+        </div>
+        <p class="meeting-summary-coverage" id="meeting-summary-coverage"></p>
+        <p id="meeting-summary-status" class="meeting-summary-status" role="status"></p>
+        <div id="meeting-minutes"></div>
+      </details>
+      <div id="meeting-discussion"></div>
+      <section id="meeting-project-updates" class="meeting-project-updates" hidden>
+        <div class="meeting-section-heading">
+          <h2>Project updates</h2>
+          <button class="btn" id="prepare-project-updates">Prepare updates</button>
+        </div>
+        <p class="muted">Review before saving to the project.</p>
+        <p id="project-updates-status" role="status"></p>
+        <div id="project-update-list"></div>
+      </section>
+    </div>
+  </section>
+  <dialog id="meeting-activity-dialog" class="meeting-activity-dialog" aria-labelledby="meeting-activity-title">
+    <div class="dialog-head">
+      <div>
+        <h2 id="meeting-activity-title">Messages & activity</h2>
+      </div>
+      <button class="btn" id="close-meeting-activity" autofocus aria-label="Close messages and activity">Close</button>
+    </div>
+    <div class="meeting-activity-body">
+      <details class="inline-help">
+        <summary>Meeting help</summary>
+        <p id="bot-help" class="muted"></p>
+      </details>
+      <details id="meeting-audio-help" class="meeting-audio-help">
+        <summary>Recording tips</summary>
+        <p class="muted">For online meetings or videos, open the meeting or video in a Chrome tab before starting. Your microphone records your voice.</p>
+      </details>
+      <p class="meeting-activity-privacy">Private replies stay here and out of meeting notes.</p>
+      <section id="bot-agent-history" class="meeting-agent-history">
+        <h3>Recent exchanges</h3><ol id="bot-agent-events"></ol>
+      </section>
+      <p id="meeting-activity-empty" class="meeting-placeholder">No messages yet.</p>
+    </div>
+  </dialog>
+  <dialog id="meeting-answer-dialog" class="meeting-source-dialog" aria-labelledby="meeting-answer-title">
+    <div class="dialog-head">
+      <h2 id="meeting-answer-title">Direct answer</h2>
+      <button class="btn" id="close-meeting-answer">Close</button>
+    </div>
+    <div id="meeting-answer-detail"></div>
+  </dialog>
+  <dialog id="meeting-source-dialog" class="meeting-source-dialog" aria-labelledby="meeting-source-title">
+    <div class="dialog-head">
+      <h2 id="meeting-source-title">Supporting conversation</h2>
+      <button class="btn" id="close-meeting-source" aria-label="Close source">Close</button>
+    </div>
+    <p id="meeting-source-point"></p>
+    <div id="meeting-source-passages"></div>
+  </dialog>
+  <section class="meeting-player-wrap" aria-label="Recording player" hidden>
+    <audio id="meeting-player" preload="metadata"></audio>
+    <div class="playback-strip">
+      <button id="play-toggle" aria-label="Play recording" aria-describedby="meeting-player-label"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="play-symbol" d="M5 3.5 16 10 5 16.5z"/><path class="pause-symbol" d="M5 4h3.5v12H5zm6.5 0H15v12h-3.5z"/></svg></button>
+      <strong class="playback-clock" id="play-elapsed">0:00</strong>
+      <div class="playback-seek">
+        <svg aria-hidden="true" preserveAspectRatio="none"><path/><path/></svg>
         <input type="range" id="play-position" min="0" max="0" step="0.1" value="0" aria-label="Recording position">
-        <div class="playback-tools"><button id="play-back" aria-label="Back 10 seconds">−10s</button><button id="play-forward" aria-label="Forward 10 seconds">+10s</button>
+      </div>
+      <span class="playback-clock" id="play-duration">0:00</span>
+      <div class="playback-tools">
+        <button id="play-back" aria-label="Back 10 seconds">−10s</button>
+        <button id="play-forward" aria-label="Forward 10 seconds">+10s</button>
         <select id="play-speed" aria-label="Playback speed"><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option></select>
-        <details class="meeting-menu playback-menu"><summary aria-label="Playback options" title="Playback options">⋯</summary><div class="meeting-menu-items">
-          <strong id="meeting-player-label"></strong><label class="meeting-follow"><input type="checkbox" id="follow-playback"> Follow playback</label>
-          <label>Volume <input type="range" id="play-volume" min="0" max="1" step="0.05" value="1"></label></div></details></div>
-      </div><p id="meeting-playback" role="status" hidden></p></section>`,'Meetings');
-  $('.meeting-reader-toolbar').insertAdjacentHTML('beforebegin',`<div class="meeting-agent-work">
-    <section id="meeting-interventions" class="meeting-interventions" aria-label="Private suggested questions" hidden></section>
-    <section id="meeting-inline-actions" aria-labelledby="inline-action-heading" hidden>
-      <h2 id="inline-action-heading">Action item</h2><div data-items></div><span class="sr-only" role="status" data-action-status></span></section>
-  </div>`);
+        <details class="meeting-menu playback-menu">
+          <summary aria-label="Playback options" title="Playback options">⋯</summary>
+          <div class="meeting-menu-items">
+            <strong id="meeting-player-label"></strong>
+            <label class="meeting-follow"><input type="checkbox" id="follow-playback"> Follow playback</label>
+            <label>Volume <input type="range" id="play-volume" min="0" max="1" step="0.05" value="1"></label>
+          </div>
+        </details>
+      </div>
+    </div>
+    <p id="meeting-playback" role="status" hidden></p>
+  </section>`,'Meetings');
+  const waveform=mountWaveform($('.playback-seek'),api);
+  const agentWork=$('.meeting-agent-work');
+  const liveJira=$('#jira-live-followups'), summaryJira=$('#jira-summary-followups');
+  const jiraFollowups=mountJiraFollowups(liveJira,summaryJira,{
+    api,base,showSource,toast,refresh,getScope:()=>selectedRecording,
+    openSummary(rid){
+      if(disposed)return;
+      sourceReturn=null;
+      if(rid&&selectedRecording!==rid)selectRecording(rid);
+      selectMeetingTab('summary');
+      summaryJira.focus({preventScroll:true});
+      summaryJira.scrollIntoView({block:'nearest'});
+    }
+  });
+  const dock=$('.meeting-player-wrap'),workspace=$('.workspace');
   const connectionIssue=$('#bot-issue'),connectionToggle=$('#bot-issue-toggle'),connectionPopover=$('#bot-error');
   let connectionPinned=false;
   const showConnectionIssue=()=>{
@@ -146,6 +384,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     try{await api(base+'/findings/extract','POST');await refresh();}catch(err){toast(err.message);}finally{b.disabled=false;}
   };
   $('#continue-meeting').onclick=()=>continueMeeting({...meeting,project_name:meeting.knowledge.project_name});
+  let reviewRows=[];
   const sheet=mountActionReview({api,returnToItem:true,
     focusFallback:(_mid,fid)=>activePanel==='summary'?findingsPanel.focusTarget(fid):inlineActions.focusTarget(fid)||$('#tab-transcript'),
     onChange(_mid,_n,change){
@@ -154,21 +393,36 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
       refresh().catch(e=>toast(e.message));
     }});
   const openDraft=(fid,button,reopen=false)=>sheet.open(id,meeting.title,button,fid,reopen);
-  const findingsPanel=mountSummaryItems($('#summary-items'),{api,base,getMeeting:()=>meeting,getScope:()=>selectedRecording,refresh,openDraft,
+  const reviewGroup=(ids,from)=>sheet.open(id,meeting.title,from,null,false,ids);
+  function updateActions(){
+    const ended=meeting.status==='ended';
+    const pending=reviewRows.filter(row=>['ready','uncertain','sending'].includes(row.status));
+    const quick=$('#review-meeting');
+    quick.hidden=!ended||activePanel!=='transcript'||!pending.length;
+    quick.textContent='Review actions · '+pending.length;
+    quick.onclick=()=>reviewGroup(pending.map(row=>row.id),quick);
+    $('#continue-meeting').hidden=!ended||!meeting.knowledge?.project_id||!quick.hidden;
+    $('#continue-from-menu').hidden=!ended||!meeting.knowledge?.project_id||quick.hidden;
+  }
+  $('#continue-from-menu').onclick=e=>{e.currentTarget.closest('details').open=false;$('#continue-meeting').click();};
+  const findingsPanel=mountSummaryItems($('#summary-items'),{api,base,controls:$('.outcomes-heading'),getMeeting:()=>meeting,getScope:()=>selectedRecording,refresh,openDraft,reviewGroup,
     openSource:(f,uid)=>{
       sourceReturn={scroll:window.scrollY,recording:selectedRecording,fid:f.id};
       jumpToPassage(uid);
     }});
   const inlineActions=mountInlineActions($('#meeting-inline-actions'),{api,base,getPanel:()=>activePanel,openDraft,
-    onRows:rows=>findingsPanel.setActions(rows)});
-  const dock=$('.meeting-player-wrap'),workspace=$('.workspace');
+    onRows:rows=>{reviewRows=rows;findingsPanel.setActions(rows);updateActions();}});
   // Outside the animated workspace, so fixed controls remain viewport-relative.
   $('.main').append(dock);bindMenus(dock);workspace.classList.add('meeting-workspace');
   document.documentElement.classList.add('meeting-open');
   const status=message=>{if(!disposed)$('#capture-status').textContent=message;};
   const warning=message=>{if(!disposed){$('#capture-warning').textContent=message;}};
   const highlighted=text=>searchParts(text,searchQuery).map(p=>p.match?`<mark>${esc(p.text)}</mark>`:esc(p.text)).join('');
-  const colorFor=speaker=>{const letter=/^Speaker ([A-Z])$/.exec(speaker);return letter?(letter[1].charCodeAt(0)-65)%6:[...speaker].reduce((hash,c)=>(hash*31+c.codePointAt(0))>>>0,0)%6;};
+  const speakerColors=new Map();
+  function colorFor(speaker){
+    if(!speakerColors.has(speaker))speakerColors.set(speaker,[0,2,3,1,4,5][speakerColors.size%6]);
+    return speakerColors.get(speaker);
+  }
   const phraseHTML=(u,view)=>`<span role="button" tabindex="0" class="meeting-phrase" id="${view}-${u.id}" data-select="${u.id}" data-view="${view}" aria-label="${esc(`${meetingTime(u.start_ms)}: ${textOf(u)}`)}">${view==='full'?highlighted(textOf(u)):esc(textOf(u))}</span>`;
   const actionsHTML=u=>u?.assistant?`<span>Spoken reply${u.timing_estimated?' · Time estimated':''}. Original reply text; outbound speech may not be in the recording.</span><button class="meeting-text-button" data-clear>Close</button>`:u?`<span>${meetingTime(u.start_ms)}</span>${u.recording_id?`<button class="meeting-text-button" data-play="${u.id}">Play original</button>`:''}<button class="meeting-text-button" data-edit="${u.id}">Edit text / speaker</button><button class="meeting-text-button" data-clear>Close</button>`:'';
   function timelineStamp(record){
@@ -179,8 +433,8 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   function groupHTML(g,view){
     const first=g.records[0],selected=selectedView===view?g.records.find(u=>u.id===selectedPassage):null;
     return `<article class="meeting-paragraph timeline-row" data-group="${esc(first.id)}" data-speaker-color="${first.assistant?'assistant':colorFor(g.speaker)}">
-      <div class="timeline-stamp">${timelineStamp(first)}</div>
-      <div class="timeline-content"><div class="paragraph-meta"><span class="paragraph-speaker">${esc(g.speaker)}</span>${first.assistant?'<span>Spoken reply</span>':''}</div>
+      <span class="speaker-avatar" aria-hidden="true">${esc(initials(g.speaker))}</span>
+      <div class="timeline-content"><div class="paragraph-meta"><span class="paragraph-speaker">${esc(g.speaker)}</span><span class="timeline-stamp">${timelineStamp(first)}</span>${first.assistant?'<span>Spoken reply</span>':''}</div>
       <p class="meeting-prose">${g.records.map(u=>phraseHTML(u,view)).join(' ')}</p>
       ${first.assistant&&first.has_sources?`<button class="meeting-text-button meeting-answer-source-link" data-open-answer="${esc(first.event_id)}" aria-haspopup="dialog">View answer & sources</button>`:''}
       <div class="meeting-passage-actions" ${selected?'':'hidden'}>${actionsHTML(selected)}</div></div></article>`;
@@ -192,9 +446,13 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     hiddenEchoTargets.clear();
     for(const g of groups)for(const echo of g.echoGroups||[])for(const u of echo.records)hiddenEchoTargets.set(u.id,g.records[0].id);
     root.querySelector('.meeting-placeholder')?.remove();
-    for(const child of [...root.children])if(!wanted.has(child.dataset.group))child.remove();
+    const existing=new Map();
+    for(const child of [...root.children]){
+      if(wanted.has(child.dataset.group))existing.set(child.dataset.group,child);
+      else child.remove();
+    }
     groups.forEach((g,index)=>{
-      let node=[...root.children].find(n=>n.dataset.group===g.records[0].id);
+      let node=existing.get(g.records[0].id);
       if(!node){const template=document.createElement('template');template.innerHTML=groupHTML(g,'full');node=template.content.firstElementChild;}
       if(root.children[index]!==node)root.insertBefore(node,root.children[index]||null);
       const sourceButton=node.querySelector('.meeting-answer-source-link');
@@ -204,7 +462,10 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
         node.querySelector('.meeting-passage-actions').before(button);
       }else if(sourceButton&&!g.records[0].has_sources)sourceButton.remove();
       setHTML(node.querySelector('.timeline-stamp'),timelineStamp(g.records[0]));
-      const name=node.querySelector('.paragraph-speaker');if(name.textContent!==g.speaker)name.textContent=g.speaker;
+      const name=node.querySelector('.paragraph-speaker');if(name.textContent!==g.speaker){
+        name.textContent=g.speaker;
+        node.querySelector('.speaker-avatar').textContent=initials(g.speaker);
+      }
       node.dataset.speakerColor=g.records[0].assistant?'assistant':colorFor(g.speaker);
       const body=node.querySelector('.meeting-prose'),ids=new Set(g.records.map(u=>u.id));
       for(const phrase of [...body.querySelectorAll('[data-select]')])if(!ids.has(phrase.dataset.select)){if(phrase.nextSibling?.nodeType===3)phrase.nextSibling.remove();phrase.remove();}
@@ -222,14 +483,14 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
       setHTML(actions,actionsHTML(selected));actions.hidden=!selected;
 
     });
-    if(!groups.length)root.innerHTML=`<p class="meeting-placeholder">${botActive()?'Waiting for speech from the online meeting…':meeting.recordings.length?'No speech has been transcribed in this recording.':'Your transcript will appear here when recording starts.'}</p>`;
+    if(!groups.length)root.innerHTML=`<p class="meeting-placeholder">${meeting.recording||botActive()?'Waiting for speech…':meeting.recordings.length?'No speech transcribed.':'Your transcript will appear here when recording starts.'}</p>`;
   }
   function updateHealth(){
     const rec=meeting.recordings.find(r=>r.id===selectedRecording),state=rec?.transcription||{phase:'unverified'};
     const messages={connecting:'Connecting transcription…',live:'Transcribing',reconnecting:'Transcription reconnecting · audio is saving',verifying:'Repairing transcript…',complete:state.mode==='repair'?'Transcript gaps repaired':'Full recording processed',live_ready:'Transcript ready',error:'Audio saved · repair failed',interrupted:'Recording interrupted · existing transcript available',unverified:'Saved audio available'};
     $('#transcription-status').textContent=selectedRecording==='notes'?'Text notes':(state.phase==='error'&&state.message?state.message:messages[state.phase])||messages.unverified;
     $('#transcription-status').dataset.phase=state.phase;
-    if(meeting.recording)$('#meeting-context').textContent=meeting.recordings.at(-1)?.transcription?.phase==='live'?'Recording · Transcribing':'Recording';
+
     $('#meeting-repair').hidden=selectedRecording==='notes'||!!socket||!!meeting.recording||(!['error','interrupted'].includes(state.phase)&&state.summary_phase!=='error')||state.phase==='verifying'||(!meeting.transcription_available&&state.summary_phase!=='error');
     $('.meeting-processing').hidden=['live','live_ready','complete','unverified'].includes(state.phase)&&state.summary_phase!=='error'||selectedRecording==='notes'||!rec;
     $('#meeting-repair').hidden ||= state.submission_uncertain||(!state.mode&&!state.job_id&&state.summary_phase!=='error');
@@ -242,18 +503,18 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     if(panel!==activePanel){panelScroll[activePanel]=window.scrollY;activePanel=panel;}else return;
     for(const button of document.querySelectorAll('[data-panel]')){const active=button.dataset.panel===panel;button.setAttribute('aria-selected',String(active));button.tabIndex=active?0:-1;}
     for(const name of ['transcript','summary'])$(`#panel-${name}`).hidden=panel!==name;
-    $('.meeting-recording-tools').hidden=false;
+    $('.outcomes-heading').hidden=panel!=='summary';
     $('.meeting-search').hidden=panel!=='transcript'||!searchOpen;
     $('#meeting-search-toggle').hidden=panel!=='transcript';
     $('#meeting-search-toggle').setAttribute('aria-expanded',String(panel==='transcript'&&searchOpen));
     $('.meeting-live-controls').hidden=panel!=='transcript'||!socket&&!meeting.recording;
     updateDockSpace();
     window.scrollTo({top:panelScroll[panel],behavior:'instant'});
-    $('.meeting-agent-work').hidden=panel!=='transcript';
+    updateActions();
     inlineActions.update(meeting);
   }
   function liveChanged(){
-    if(selectedRecording!==captureRecording)return;
+    if(selectedRecording!==(captureRecording||(meeting.recording&&meeting.recordings.at(-1)?.id)))return;
     if($('#meeting-follow').checked&&activePanel==='transcript'){
       if(!document.querySelector('.action-review-sheet[open]')&&!$('#meeting-recording-dialog').open&&!$('#meeting-activity-dialog').open&&!$('#meeting-source-dialog').open&&!$('#modal')?.open){$('#meeting-live-anchor').scrollIntoView({block:'end',behavior:'instant'});unread=0;}
     }else unread++;
@@ -275,10 +536,14 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     }
     if(!text)document.querySelector('.meeting-inline-draft')?.remove();
   }
+  function updateClock(){
+    const rec=meeting.recordings.at(-1);
+    if(meeting.recording)$('#meeting-context time').textContent=rec?.sample_rate?meetingTime(1000*rec.samples/rec.sample_rate):'';
+  }
   function draw(){
+    if(disposed)return;
     interventionsPanel.render(meeting);
     drawProject();
-    if(disposed)return;
     drawBot();
     if(selectedRecording!=='notes'&&!meeting.recordings.some(r=>r.id===selectedRecording))selectedRecording=meeting.recordings.at(-1)?.id||'notes';
     findingsPanel.render(meeting);
@@ -296,19 +561,44 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     if(previousId)previousLink.href='#meetings/'+encodeURIComponent(previousId);
     $('#find-previous-followups').textContent=meeting.followups?.source_meeting_ids?.length||previousId?'Edit opening recap':'Choose previous meetings';
     $('#find-previous-followups').hidden=!meeting.followups?.can_edit_opening||starting||!!capture||botBusy||meeting.recording;
-    $('#continue-meeting').hidden=!completed||!meeting.knowledge?.project_id;
+
+    const otherPage=meeting.recording&&!socket&&!botActive();
+    const controlsHidden=(completed&&!botActive())||otherPage;
+    $('#meeting-context').title=otherPage?'Recording on another page':'';
     $('#meeting-end').hidden=completed;$('#meeting-record').hidden=completed||botActive();
-    $('.meeting-capture').hidden=completed||botActive();
+    $('.meeting-capture').hidden=completed||botActive()||otherPage;
     $('.meeting-bot').hidden=completed&&!botActive();
-    $('.meeting-controls').hidden=completed&&!botActive();
-    $('.meeting-assistant').hidden=completed&&!botActive();
+    $('.meeting-controls').hidden=controlsHidden;
+    $('.meeting-assistant').hidden=controlsHidden;
+    $('#bot-stop').hidden ||= completed;
     $('#recording-answer-controls').hidden=botActive();
-    $('#recording-answer-body').hidden=botActive();
-    $('#meeting-context').textContent=completed?`Ended${verified?.phase==='complete'?' · Saved audio checked':''}`:meeting.recording?(meeting.recordings.at(-1)?.transcription?.phase==='live'?'Recording · Transcribing':'Recording'):(botActive()||meeting.recordings.length||meeting.utterances.length?'Active':'Ready');
-    $('#meeting-context').classList.toggle('meeting-ready',$('#meeting-context').textContent==='Ready');
+    if(botActive()||completed||!socket)$('#recording-answer-stop').hidden=true;
+    $('#recording-answer-body').hidden=botActive()||completed;
+    if(workspace.classList.contains('meeting-ended')!==completed)agentWork.open=!completed;
+    if(completed&&liveJira.parentNode===agentWork)$('#panel-transcript .meeting-feed').before(liveJira);
+    else if(!completed&&liveJira.parentNode!==agentWork)$('#meeting-interventions').before(liveJira);
+    jiraFollowups.render(meeting);
+    workspace.classList.toggle('meeting-ended',completed);
+    workspace.classList.toggle('meeting-recording',meeting.recording);
+    $('#meeting-context').hidden=!meeting.recording;
+    updateClock();
+    $('#meeting-project-label').textContent=meeting.knowledge?.project_name||'';
+    $('#meeting-project-label').hidden=!meeting.knowledge?.project_name;
+    const names=new Set(records.filter(u=>!u.assistant).map(u=>speakerName(u.speaker)));
+    names.delete('Unidentified speaker');
+    $('#meeting-speakers').hidden=!names.size;
+    $('#meeting-speakers').textContent=names.size===1?'1 speaker':names.size+' speakers';
+    updateActions();
     const summaryBusy=!!analysisTask&&analysisRecording===selectedRecording||verified?.summary_phase==='building';
     const summaryFailed=analysisError&&analysisRecording===selectedRecording||verified?.summary_phase==='error'||!!verified?.summary_error;
     $('#meeting-summary-status').textContent=analysisRecording===selectedRecording?analysisMessage:'';$('#meeting-summary-status').dataset.error=String(analysisError&&analysisRecording===selectedRecording);
+    const overview=$('.summary-overview');
+    const overviewScope=selectedRecording+':'+String($('#summary-items').hidden)+':'+!!minutes;
+    if(overview.dataset.scope!==overviewScope){
+      overview.dataset.scope=overviewScope;
+      overview.open=!minutes||$('#summary-items').hidden;
+    }
+    if(summaryBusy||summaryFailed||(!minutesCurrent&&minutes))overview.open=true;
     const summaryAction=$('#meeting-analyze');
     summaryAction.textContent=summaryBusy?'Generating…':summaryFailed?'Retry':!minutes?'Generate summary':'Update summary';
     summaryAction.hidden=!!minutes&&minutesCurrent&&!summaryBusy&&!summaryFailed;
@@ -329,15 +619,17 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     $('#single-recording').textContent=rec?`${recordingLabel(rec.id)} · ${meetingTime(rec.samples/rec.sample_rate*1000)}`:'Text notes';
     $('#recording-menu').hidden=!rec&&completed;
     setHTML($('#recording-options'),rec?`<a href="/api${base}/recordings/${rec.id}/audio" download>Download audio</a><button class="danger" data-delete-recording="${rec.id}" ${socket||meeting.recording||analysisTask?'disabled':''}>Delete recording…</button>`:'');
-    const remoteLive=botActive()&&meeting.recording&&selectedRecording===meeting.recordings.at(-1)?.id;
-    $('#meeting-player-label').textContent=recordingLabel(selectedRecording);$('.meeting-player-wrap').hidden=selectedRecording==='notes'||!!socket||remoteLive;
+    const liveRecording=meeting.recording&&selectedRecording===meeting.recordings.at(-1)?.id;
+    $('#meeting-player-label').textContent=recordingLabel(selectedRecording);dock.hidden=selectedRecording==='notes'||!!socket||liveRecording;
 
-    const playable=selectedRecording!=='notes'&&!(socket&&selectedRecording===captureRecording)&&!remoteLive;
+    const playable=!dock.hidden;
     $('#play-speed').disabled=$('#follow-playback').disabled=!playable;
 
     $('#meeting-record').disabled=meeting.status==='ended'||!!meeting.recording&&!socket||starting||stopping||botActive()||botBusy;
     if($('#meeting-record').disabled)$('#meeting-recording-dialog').close();
     $('#meeting-record').setAttribute('aria-haspopup',socket?'false':'dialog');
+    $('#meeting-record span').textContent=stopping?'Saving…':starting?'Connecting…':
+      socket?'Stop recording':meeting.recordings.length?'New recording':'Start recording';
     $('#meeting-audio-help').hidden=completed||botActive();
     $('#meeting-end').disabled=meeting.status==='ended'||starting||!!socket||meeting.recording||!!analysisTask||botActive()||botBusy;$('#meeting-text').disabled=meeting.status==='ended';
     bindContent();
@@ -371,7 +663,9 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     $('#bot-error').hidden=!$('#bot-error').textContent;
     $('#bot-issue').hidden=!$('#bot-error').textContent;
     if(connectionIssue.hidden)hideConnectionIssue();
-    $('#bot-join').hidden=active||meeting.status==='ended';
+    $('#bot-status').classList.toggle('sr-only',active&&bot.state==='joined_recording'&&connector.audio_connected&&!botBusy&&bot.desired_state!=='left'&&(!agent||agent.phase==='listening'));
+    $('#bot-stop').hidden=!active||!agent;
+    $('#bot-join').hidden=active||meeting.status==='ended'||!!socket;
     $('#bot-join').disabled=botBusy||!connector.configured||!!socket||!!meeting.recording||starting||stopping;
     $('#bot-leave').hidden=!active;$('#bot-leave').disabled=botBusy||bot?.desired_state==='left';
     $('#bot-agent-controls').hidden=!active||!agent;
@@ -379,7 +673,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
       $('#bot-chat-enabled').checked=agent.chat_enabled;$('#bot-voice-enabled').checked=agent.voice_enabled;
       $('#bot-chat-enabled').disabled=botBusy;$('#bot-voice-enabled').disabled=botBusy||!agent.voice_available;
       $('#bot-stop').disabled=botBusy||!agent.voice_enabled;
-      $('#bot-stop').hidden=!['thinking','searching','speaking','paused'].includes(agent.phase);
+      $('#bot-stop').hidden=!active||!['thinking','searching','speaking','paused'].includes(agent.phase);
     }
     const events=[...(agent?.events||[]),...(meeting.browser_answers||[])].sort((a,b)=>a.created_at-b.created_at).slice(-20);
     const latestSourceButton=$('#recording-answer-sources');
@@ -513,8 +807,9 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     const player=$('#meeting-player');player.pause();player.onloadedmetadata=null;playingId=null;followedId=null;
     player.playbackRate=Number($('#play-speed').value);syncPlayback(false);
     $('#meeting-playback').hidden=true;
-    if(selectedRecording==='notes'){player.removeAttribute('src');player.load();return;}
-    if(socket&&selectedRecording===captureRecording||botActive()&&meeting.recording&&selectedRecording===meeting.recordings.at(-1)?.id){player.removeAttribute('src');player.load();$('#meeting-playback').textContent='Original audio will be ready after recording stops.';return;}
+    const live=meeting.recording&&selectedRecording===meeting.recordings.at(-1)?.id;
+    waveform.load(selectedRecording==='notes'||live?null:`${base}/recordings/${selectedRecording}/waveform`);
+    if(selectedRecording==='notes'||live){player.removeAttribute('src');player.load();return;}
     const url=`/api${base}/recordings/${selectedRecording}/audio`,seek=()=>{if(disposed)return;player.playbackRate=Number($('#play-speed').value);player.currentTime=Math.min(ms/1000,Number.isFinite(player.duration)?player.duration:ms/1000);syncPlayback();if(autoplay)player.play().catch(e=>{if(e.name!=='AbortError'&&!disposed)toast(e.message);});};
     if(player.getAttribute('src')!==url){player.onloadedmetadata=seek;player.src=url;player.load();}else if(Number.isFinite(player.duration))seek();else{player.onloadedmetadata=seek;player.load();}
     syncPlayback(false);
@@ -557,6 +852,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
     $('#play-toggle').classList.toggle('is-playing',!player.paused);
     $('#play-elapsed').textContent=elapsed;$('#play-duration').textContent=total;
     slider.disabled=$('#play-back').disabled=$('#play-forward').disabled=!duration;
+    waveform.progress(duration?position/duration:0);
     slider.max=String(duration);slider.value=String(position);
     slider.setAttribute('aria-valuetext',`${elapsed} of ${total}`);
     playingId=ready&&(!player.paused||position>0)&&!player.ended?playingUtterance(playbackRecords,position*1000):null;
@@ -596,7 +892,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   });
   // User scroll intent pauses following; programmatic source/search jumps do not.
   const onReadIntent=e=>{
-    if(e.target.closest?.('dialog,select,[role="listbox"],.sidebar'))return;
+    if(e.target.closest?.('dialog,select,[role="listbox"],.sidebar,.meeting-agent-work'))return;
     if(e.type==='keydown'&&(!['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(e.key)||e.target.closest?.('input,textarea,button,[role="button"],[role="tab"],[role="combobox"],summary')))return;
     if(e.type==='wheel'&&!e.deltaY)return;
     if($('#meeting-follow').checked||$('#follow-playback').checked)stopFollowing();
@@ -653,7 +949,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
       const next=await api(base);
       if(!disposed){
         const count=transcriptRecords(meeting).length,previous=selectedRecording;
-        const remoteStopped=!!meeting.connector?.bot&&meeting.recording&&!next.recording;
+        const remoteStopped=meeting.recording&&!next.recording;
         merge(next,since);draw();
         if(previous!==selectedRecording||remoteStopped)loadSelectedAudio();
         if(transcriptRecords(meeting).length>count)liveChanged();
@@ -665,7 +961,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   }
   function receiveLive(p){
     if(disposed)return;
-    if(p.type==='findings'||p.type==='interventions'||p.type==='answer_activity'){refresh().catch(()=>{});return;}
+    if(p.type==='findings'||p.type==='interventions'||p.type==='answer_activity'||p.type==='jira_followups'){refresh().catch(()=>{});return;}
     if(p.type==='resync'){liveDraft=null;showPartial('');refresh().catch(()=>{});return;}
     if(p.type==='partial'){
       liveDraft=p.text?p:null;
@@ -730,28 +1026,28 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
         if(p.type==='ready'){
           if(stopping)return;
           browserSpeech.configure($('#recording-answer-enabled').checked,audioInput?.echoCancellation);
-          $('#recording-answer-status').hidden=false;$('#recording-answer-status').textContent=$('#recording-answer-enabled').checked?'Say “Echooo” followed by your question.':'Voice answers are off.';
+          $('#recording-answer-status').hidden=true;
           $('#recording-answer-text').textContent='';$('#recording-answer-text').hidden=true;$('#recording-answer-content').hidden=true;
           recordingRate=p.recording.sample_rate;captureRecording=p.recording.id;selectedRecording=captureRecording;meeting.recordings.push(p.recording);meeting.recording=true;setPanel('transcript');$('#meeting-follow').checked=true;warning('');draw();loadSelectedAudio();
           try{
             context=new AudioContext();await context.audioWorklet.addModule('/static/capture-worklet.js?v=timing-7');if(disposed||stopping||!socket){release();return;}
             capture=new AudioWorkletNode(context,'pcm16-capture',{processorOptions:{targetSampleRate:recordingRate,chunkSamples:recordingRate/10,reportAnchors:true}});
             capture.port.onmessage=({data})=>{if(data?.type==='capture_anchor'){captureAnchor=data;return;}if(data?.type==='flushed'){captureFlushed?.();return;}if(!socket||!(data instanceof ArrayBuffer))return;pendingBuffers.push(data);flush();if(socket.bufferedAmount>recordingRate*20){warning('Connection too slow. Pausing; acknowledged audio is saved.');stop();}};
-            audioInput.connect(context,capture);capture.connect(context.destination);await context.resume();if(disposed||stopping)return;status(includeTab?'Recording · tab + microphone':'Recording · microphone');$('#meeting-record span').textContent='Stop recording';draw();
+            audioInput.connect(context,capture);capture.connect(context.destination);await context.resume();if(disposed||stopping)return;status(includeTab?'Recording · tab + microphone':'Recording · microphone');draw();
           }catch(e){warning(e.message);stop();}
         }
-        if(p.type==='saved'){const rec=meeting.recordings.find(r=>r.id===captureRecording);if(rec)rec.samples=p.samples;status(`Recording · ${includeTab?'tab + microphone':'microphone'} · ${meetingTime(p.samples/recordingRate*1000)} saved`);}
+        if(p.type==='saved'){const rec=meeting.recordings.find(r=>r.id===captureRecording);if(rec)rec.samples=p.samples;updateClock();status(`Recording · ${includeTab?'tab + microphone':'microphone'} · ${meetingTime(p.samples/recordingRate*1000)} saved`);}
         if(p.type==='partial'&&!feedConnected)receiveLive({...p,recording_id:captureRecording});
         if(p.type==='utterance'&&!feedConnected){receiveLive({type:'partial',text:'',recording_id:captureRecording});receiveLive(p);}
       };
-      socket.onclose=()=>{const rid=captureRecording;liveDraft=null;release();socket=null;stopping=false;meeting.recording=false;captureRecording=null;if(!disposed){showPartial('');$('#meeting-latest').hidden=true;$('#meeting-read-status').textContent='';status('Audio saved');$('#meeting-record span').textContent='New recording';refresh().then(()=>{if(!disposed){loadSelectedAudio();if(!meeting.transcription_available)return updateRecording(rid);}}).catch(e=>toast(e.message));}};
+      socket.onclose=()=>{const rid=captureRecording;liveDraft=null;release();socket=null;stopping=false;meeting.recording=false;captureRecording=null;if(!disposed){showPartial('');$('#meeting-latest').hidden=true;$('#meeting-read-status').textContent='';status('Audio saved');draw();refresh().then(()=>{if(!disposed){loadSelectedAudio();if(!meeting.transcription_available)return updateRecording(rid);}}).catch(e=>toast(e.message));}};
       socket.onerror=()=>warning('Connection failed. Check your connection and retry.');
     }catch(e){release();warning(e.message);status('Recording not started');}
     finally{starting=false;if(!disposed)draw();}
   }
   $('#recording-answer-enabled').onchange=()=>{
     if(socket?.readyState===WebSocket.OPEN)browserSpeech.configure($('#recording-answer-enabled').checked,audioInput?.echoCancellation);
-    $('#recording-answer-status').hidden=false;$('#recording-answer-status').textContent=$('#recording-answer-enabled').checked?'Say “Echooo” followed by your question.':'Voice answers are off.';
+    if(!socket)$('#recording-answer-status').hidden=true;
   };
   const answerResizeObserver=new ResizeObserver(()=>{
     const text=$('#recording-answer-text');
@@ -802,7 +1098,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,is
   const timer=setInterval(()=>{if(socket&&!stopping&&!analysisTask&&captureRecording)updateRecording(captureRecording);},60000);
   const remoteTimer=setInterval(()=>{if(!disposed&&(!socket||meeting.recordings.some(r=>r.transcription?.phase==='verifying')))refresh().catch(()=>{});},3000);
   const unload=e=>{if(socket){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',unload);
-  current={dispose(){disposed=true;sheet.dispose();window.removeEventListener('pagehide',stopBrowserSpeech);followupsPanel.dispose();interventionsPanel.dispose();findingsPanel.dispose();eventFeed?.close();clearInterval(timer);clearInterval(remoteTimer);clearTimeout(searchTimer);resizeObserver.disconnect();answerResizeObserver.disconnect();window.removeEventListener('resize',updateDockSpace);window.removeEventListener('wheel',onReadIntent);window.removeEventListener('touchmove',onReadIntent);window.removeEventListener('keydown',onReadIntent);activity.close();answerDialog.close();recordingDialog.close();workspace.removeEventListener('focusin',onFocus);window.removeEventListener('beforeunload',unload);release();flush();$('#meeting-player')?.pause();$('#meeting-source-dialog')?.close();dock.remove();document.documentElement.classList.remove('meeting-open');document.documentElement.style.removeProperty('--meeting-dock-height');document.documentElement.style.removeProperty('--meeting-nav-height');if(socket?.readyState===WebSocket.OPEN)socket.send('stop');else socket?.close();}};
+  current={dispose(){disposed=true;sheet.dispose();window.removeEventListener('pagehide',stopBrowserSpeech);followupsPanel.dispose();jiraFollowups.dispose();interventionsPanel.dispose();findingsPanel.dispose();eventFeed?.close();clearInterval(timer);clearInterval(remoteTimer);clearTimeout(searchTimer);resizeObserver.disconnect();waveform.dispose();answerResizeObserver.disconnect();window.removeEventListener('resize',updateDockSpace);window.removeEventListener('wheel',onReadIntent);window.removeEventListener('touchmove',onReadIntent);window.removeEventListener('keydown',onReadIntent);activity.close();answerDialog.close();recordingDialog.close();workspace.removeEventListener('focusin',onFocus);window.removeEventListener('beforeunload',unload);release();flush();$('#meeting-player')?.pause();$('#meeting-source-dialog')?.close();dock.remove();document.documentElement.classList.remove('meeting-open');document.documentElement.style.removeProperty('--meeting-dock-height');document.documentElement.style.removeProperty('--meeting-nav-height');if(socket?.readyState===WebSocket.OPEN)socket.send('stop');else socket?.close();}};
   status(meeting.status==='ended'?'Meeting ended':meeting.recording?'Recording on another page':meeting.recordings.length?'Audio saved':'Ready to record');draw();loadSelectedAudio();
   const route=location.hash.slice(1).split('/').map(decodeURIComponent);
   if(route[2]==='summary'||route[2]==='review'||(meeting.status==='ended'&&!['transcript','answers','passages'].includes(route[2])))setPanel('summary');

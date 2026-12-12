@@ -32,17 +32,22 @@ def test_meeting_evidence_review_and_correction(client):
 def test_recording_persistence_ranges_scope_delete(client, app):
     m = client.post('/api/meetings', json={'title':'Audio test'}).json()
     path = '/api/meetings/' + m['id']
-    pcm = b'\x01\x00' * 1600
+    assert client.get('/api/meetings').json()[0]['recording'] is False
+    pcm = b'\x01\x00' * 800 + b'\x00\x80' * 800
     with client.websocket_connect('/ws/meetings/' + m['id']) as ws:
         assert ws.receive_json()['type'] == 'warning'
         ready = ws.receive_json()
         rid = ready['recording']['id']
+        assert client.get('/api/meetings').json()[0]['recording'] is True
         ws.send_bytes(pcm)
         assert ws.receive_json() == {'type':'saved','samples':1600}
         assert client.delete(path).status_code == 409
         ws.send_text('stop')
         assert ws.receive_json()['type'] == 'stopped'
     url = path + '/recordings/' + rid + '/audio'
+    assert client.get('/api/meetings').json()[0]['recording'] is False
+    waveform = path + '/recordings/' + rid + '/waveform'
+    assert client.get(waveform).json() == [1] * 128 + [32768] * 128
     audio = client.get(url)
     assert audio.status_code == 200
     with wave.open(io.BytesIO(audio.content)) as wav:
@@ -53,11 +58,14 @@ def test_recording_persistence_ranges_scope_delete(client, app):
     assert client.get(url, headers={'Range':'bytes=999999-'}).status_code == 416
     stranger = TestClient(app)
     assert stranger.get(url).status_code == 401
+    assert stranger.get(waveform).status_code == 401
     other = client.post('/api/meetings', json={'title':'Other'}).json()
     assert client.get(f"/api/meetings/{other['id']}/recordings/{rid}/audio").status_code == 404
+    assert client.get(f"/api/meetings/{other['id']}/recordings/{rid}/waveform").status_code == 404
     assert client.get('/api/export').status_code == 200
     assert client.delete(path).status_code == 200
     assert client.get(url).status_code == 404
+    assert client.get(waveform).status_code == 404
     with app.state.store.scope(m['owner_id']) as r:
         assert r.list(db.audio_parts) == []
 

@@ -12,6 +12,7 @@ from echooo.action_inbox import install_action_inbox
 from echooo.contracts import Input
 from echooo.jira_changes import JiraChanges, Prepare, current_binding, public_change
 from echooo.jira_cloud import JiraCloud, display_binding, issue_type_name, one, segment
+from echooo.jira_followups import install_followups
 from echooo.service import Problem, need
 
 
@@ -43,6 +44,7 @@ class Recovery(Input):
 def install_jira(app, store, settings, owner, ai):
     cloud = app.state.jira = JiraCloud(store, settings)
     changes = JiraChanges(cloud, ai)
+    install_followups(app, changes, owner)
     app.state.meeting_bots.followups.jira_progress = changes.opening_progress
     # Share provider-verified options between the picker and its save request.
     # A reconnect creates a new account ID and cannot reuse the previous grant's entries.
@@ -170,7 +172,10 @@ def install_jira(app, store, settings, owner, ai):
 
     @app.get(base + '/opening')
     async def opening(request: Request, mid: str, offset: int = Query(0, ge=-720, le=840)):
-        return await changes.opening_progress(owner(request), mid, offset)
+        who = owner(request)
+        report = await changes.opening_progress(who, mid, offset)
+        app.state.jira_followups.retire_closed(who, mid, report)
+        return report
 
     @app.post(base + '/{fid}/prepare')
     async def prepare(request: Request, mid: str, fid: str, data: Prepare):

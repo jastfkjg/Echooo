@@ -1,3 +1,12 @@
+export const meetingTime = ms => `${String(Math.floor(ms/60000)).padStart(2,'0')}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}`;
+
+export function initials(name) {
+  const parts = name.trim().split(/\s+/u);
+  if (name === 'Unidentified speaker' || !parts[0]) return '?';
+  const first = Array.from(parts[0]);
+  return (first[0] + (parts.length > 1 ? Array.from(parts.at(-1))[0] : '')).toLocaleUpperCase();
+}
+
 export function speakerName(value) {
   if (!value || /^(Unknown speaker|Speaker (PENDING|UNKNOWN)(\s|·|$))/i.test(value)) return 'Unidentified speaker';
   return value.replace(/^((?:Recovered speaker|Speaker) .+?)\s*·\s*[a-f0-9]+$/i, '$1');

@@ -18,7 +18,8 @@ def linked_rows(r, meeting, settings, binding, *, include_current=False):
         sources = [series, *r.c.scalars(select(recaps.meeting_id).where(
             recaps.owner_id == r.owner, recaps.series_id == series))]
     c, m, k = db.jira_changes.c, db.meetings.c, db.meeting_knowledge.c
-    scope = m.id.in_(sources) & (m.created_at < meeting['created_at'])
+    prior = m.id.in_([] if settings['skipped'] else sources) & (m.created_at < meeting['created_at'])
+    scope = prior
     if include_current:
         scope = scope | (m.id == mid)
     query = (select(c.id, c.revision, c.result, m.id.label('mid'), m.title, m.created_at)
@@ -28,8 +29,22 @@ def linked_rows(r, meeting, settings, binding, *, include_current=False):
                scope, k.project_id == binding['domain_id'], c.status == 'applied',
                c.site_id == binding['site_id'], c.draft['project']['id'].as_string() == binding['project']['id'])
         .order_by(m.created_at.desc(), func.coalesce(c.result['confirmed_at'].as_float(), c.created_at).desc(), c.id.desc()))
+    # A host-approved progress comment also connects the discussion to the next meeting.
+    # Never promote a private match, a draft or an unverified delivery into a link.
+    f = db.jira_followups.c
+    comments = (select(f.id, f.revision, f.delivery['snapshot'].label('result'),
+            m.id.label('mid'), m.title, m.created_at)
+        .select_from(db.jira_followups).join(db.meetings, f.meeting_id == m.id)
+        .join(db.meeting_knowledge, k.meeting_id == m.id)
+        .where(f.owner_id == r.owner, m.owner_id == r.owner, k.owner_id == r.owner, prior,
+               k.project_id == binding['domain_id'], f.state == 'posted', f.site_id == binding['site_id'],
+               f.delivery['snapshot']['project'].as_string() == binding['project']['id']))
+    results = list(r.c.execute(query).mappings())
+    if sources and not settings['skipped']:
+        results.extend(r.c.execute(comments).mappings())
+        results.sort(key=lambda row: (row['created_at'], row['result'].get('confirmed_at', 0)), reverse=True)
     rows = {}
-    for row in r.c.execute(query).mappings():
+    for row in results:
         rows.setdefault(row['result']['id'], row)
     return list(rows.values())
 

@@ -236,7 +236,7 @@ export function mountRecapPicker(modal, {api, meetingId, previousId, seriesOnly 
     body.inert = true;
     try { return await submitSelection(choice); }
     catch (error) {
-      if (error.status === 409) await load(project, [...selected]);
+      if (error.status === 409 && !root.closest('[hidden]')) await load(project, [...selected]);
       throw error;
     } finally { body.inert = false; }
   }};

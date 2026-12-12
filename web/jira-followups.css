@@ -1,0 +1,71 @@
+/* Keep discussion prompts in the live rail and review comments in Summary. */
+:is(#jira-live-followups,#jira-summary-followups) {min-width:0;overflow-wrap:anywhere}
+:is(#jira-live-followups,#jira-summary-followups) h2 {
+  display:flex;align-items:center;gap:8px;margin:0 0 8px;
+  font-size:16px;font-weight:610;line-height:1.4;letter-spacing:normal
+}
+:is(#jira-live-followups,#jira-summary-followups) h2 small {
+  color:var(--muted);font-size:12px;font-weight:550;line-height:1.2;
+  background:var(--soft);border-radius:6px;padding:2px 6px
+}
+.jf-meta,.jf-actions {display:flex;align-items:center;flex-wrap:wrap;gap:0 12px}
+.jf-meta {color:var(--muted);font-size:13px;line-height:1.4}
+.jf-meta .ar-key {min-height:30px;gap:4px}
+.jf-title,.jf-question,.jf-preview {margin:0;line-height:1.5}
+.jf-title {font-size:15px;font-weight:560}
+.jf-question {font-size:16px;font-weight:510;white-space:pre-wrap}
+.jf-actions {font-size:13px;margin-top:4px}
+.jf-actions .meeting-text-button,.jf-error .meeting-text-button,.jf-comment-link {
+  display:inline-flex;align-items:center;min-height:36px;font-size:13px;color:var(--accent)
+}
+.jf-actions [data-jf=copy] {font-weight:580}
+.jf-actions [data-jf=dismiss] {color:var(--muted)}
+.jf-posted {color:var(--accent);font-weight:550}
+.jf-comment-link:hover {text-decoration:underline;text-underline-offset:3px}
+.jf-warning,.jf-error {color:var(--warning);font-size:13px;line-height:1.5}
+.jf-error .meeting-text-button {margin-left:6px}
+#jira-live-followups .jf-title {font-size:13px;font-weight:450;color:var(--muted);margin-bottom:7px}
+#jira-live-followups article {padding-bottom:3px}
+#jira-live-followups details {margin:0}
+#jira-live-followups details>summary {
+  color:var(--accent);cursor:pointer;font-weight:520;font-size:13px;line-height:20px;padding:9px 0
+}
+#jira-live-followups details article {padding-top:8px;border-top:1px solid var(--line)}
+.meeting-ended #panel-transcript>#jira-live-followups {width:100%;max-width:800px;margin:0 auto 20px}
+.meeting-ended #jira-live-followups [data-jf=summary] {min-height:42px;font-size:14px;color:var(--accent)}
+.meeting-ended #jira-live-followups [data-jf=summary]::after {content:"→";margin-left:5px}
+#jira-summary-followups {margin:0 0 24px;padding-bottom:12px;border-bottom:1px solid var(--line);scroll-margin-top:calc(var(--meeting-nav-height,55px) + 16px)}
+#jira-summary-followups:has(+#summary-items[hidden]) {margin-bottom:4px;border-bottom:none}
+#jira-summary-followups article {display:flex;align-items:center;gap:10px 28px}
+#jira-summary-followups article+article {padding-top:10px;margin-top:7px;border-top:1px solid var(--line)}
+#jira-summary-followups .jf-content {min-width:0;flex:1}
+#jira-summary-followups .jf-preview {
+  color:var(--muted);max-width:76ch;font-size:14px;margin-top:5px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden
+}
+#jira-summary-followups article>.btn {font-size:14px;min-height:40px}
+.jf-review .ar-body h3 {font-size:18px;margin:4px 0 24px}
+.jf-review .ar-body textarea {min-height:138px;line-height:1.55;font-size:15px;resize:vertical}
+.jf-review .ar-body textarea[readonly] {color:var(--muted);background:var(--soft)}
+.jf-review .ar-body .form-field {margin-bottom:20px}
+.jf-review .ar-body .form-field small {display:block;margin-top:6px}
+@media(min-width:901px){
+  .meeting-agent-work section:not([hidden])~#jira-live-followups,
+  #jira-live-followups:not([hidden]) + :is(#meeting-inline-actions,#meeting-interventions) {
+    padding-top:16px;margin-top:12px;border-top:1px solid var(--line)
+  }
+}
+@media(max-width:900px){
+  .meeting-workspace:not(.meeting-ended) #jira-live-followups {
+    order:-1;margin:0 0 16px;padding:13px 14px 7px;border-radius:12px;background:var(--sidebar)
+  }
+  #jira-live-followups h2 {font-size:15px;margin-bottom:3px}
+  .jf-review .ar-body textarea {font-size:16px}
+  .jf-actions .meeting-text-button,.jf-meta .ar-key,.jf-comment-link {min-height:40px}
+}
+@media(max-width:600px){
+  .meeting-ended #jira-live-followups [data-jf=summary] {width:100%;min-height:44px}
+  #jira-summary-followups article {display:block}
+  #jira-summary-followups article>.btn {min-height:44px;width:100%;margin:4px 0 6px}
+  #jira-live-followups .jf-actions {column-gap:14px}
+}
