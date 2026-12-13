@@ -1,4 +1,5 @@
-import {mountInlineActions} from './inline-actions.js?v=jira-review-2';
+import {mountMeetingSplit} from './meeting-split.js';
+import {mountInlineActions} from './inline-actions.js?v=sidebar-1';
 import {mountJiraFollowups} from './jira-followups.js?v=4';
 import {mountActionReview} from './action-review.js?v=jira-ux-2';
 import {showLibrary} from './meeting-library.js?v=jira-ux-2';
@@ -8,7 +9,7 @@ import {BrowserAnswerSpeech} from './browser-answer-speech.js?v=streaming-3';
 import {mountSummaryItems} from './summary-items.js?v=jira-review-2';
 import {findPreviousFollowups} from './meeting-series.js?v=jira-review-2';
 import {mountFollowups} from './meeting-followups.js?v=jira-progress-4';
-import {mountInterventions} from './meeting-interventions.js?v=meeting-layout-1';
+import {mountInterventions} from './meeting-interventions.js?v=sidebar-1';
 import {editMeetingKnowledge, reviewMeetingUpdate, newProjectMeeting} from './meeting-project.js?v=jira-review-2';
 import {TranscriptUpdates} from './meeting-live.js?v=live-transcript-1';
 import {MeetingAudio} from './meeting-audio.js?v=browser-turns-1';
@@ -196,13 +197,18 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,ow
       </article>
       <div id="meeting-live-anchor"></div>
     </div>
+    <div class="meeting-splitter" role="separator" aria-orientation="vertical" tabindex="0"
+      aria-label="Transcript width" aria-controls="meeting-transcript" aria-valuenow="60"
+      title="Drag to resize · Double-click to reset"></div>
     <details class="meeting-agent-work" open>
       <summary>Actions and suggestions</summary>
       <section id="jira-live-followups" aria-label="Private Jira follow-ups" hidden></section>
       <section id="meeting-interventions" class="meeting-interventions" aria-label="Private suggested questions" hidden></section>
       <section id="meeting-inline-actions" aria-labelledby="inline-action-heading" hidden>
-        <h2 id="inline-action-heading">Action item</h2>
-        <div data-items></div>
+        <h2 id="inline-action-heading"><button type="button" class="meeting-suggestions-toggle" data-toggle-actions aria-expanded="true" aria-controls="inline-action-list">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>Action items <span class="suggestion-count" data-action-count></span>
+        </button><span data-review-count></span></h2>
+        <div id="inline-action-list" data-items></div>
         <span class="sr-only" role="status" data-action-status></span>
       </section>
     </details>
@@ -312,6 +318,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,ow
   </section>`,'Meetings');
   const waveform=mountWaveform($('.playback-seek'),api);
   const agentWork=$('.meeting-agent-work');
+  const disposeSplit=mountMeetingSplit($('#panel-transcript'));
   const liveJira=$('#jira-live-followups'), summaryJira=$('#jira-summary-followups');
   let jiraCount=0;
   const jiraFollowups=mountJiraFollowups(liveJira,summaryJira,{
@@ -431,7 +438,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,ow
       jumpToPassage(uid);
     }});
   const reviewError=$('#jira-review-error');
-  const inlineActions=mountInlineActions($('#meeting-inline-actions'),{api,base,getPanel:()=>activePanel,openDraft,openFinding,
+  const inlineActions=mountInlineActions($('#meeting-inline-actions'),{api,base,getPanel:()=>activePanel,openDraft,openFinding,openSource:uid=>jumpToPassage(uid),
     onError(){
       enterReview=false;
       reviewError.hidden=!meeting.followups?.jira_review_scope;
@@ -913,6 +920,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,ow
     document.documentElement.style.setProperty('--meeting-nav-height',`${Math.ceil($('.meeting-reader-toolbar').getBoundingClientRect().height)}px`);
   }
   const onFocus=e=>{
+    if(e.target.matches('.meeting-splitter'))return;
     if(!e.target.closest('#panel-transcript,#panel-summary')||!e.target.matches('button,input,summary,[tabindex],a'))return;
     const rect=e.target.getBoundingClientRect(),bottom=dock.hidden?innerHeight:dock.getBoundingClientRect().top;
     if(rect.bottom>bottom||rect.top<$('.meeting-reader-toolbar').getBoundingClientRect().bottom)e.target.scrollIntoView({block:'center'});
@@ -926,7 +934,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,ow
   });
   // User scroll intent pauses following; programmatic source/search jumps do not.
   const onReadIntent=e=>{
-    if(e.target.closest?.('dialog,select,[role="listbox"],.sidebar,.meeting-agent-work'))return;
+    if(e.target.closest?.('dialog,select,[role="listbox"],.sidebar,.meeting-agent-work,.meeting-splitter'))return;
     if(e.type==='keydown'&&(!['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(e.key)||e.target.closest?.('input,textarea,button,[role="button"],[role="tab"],[role="combobox"],summary')))return;
     if(e.type==='wheel'&&!e.deltaY)return;
     if($('#meeting-follow').checked||$('#follow-playback').checked)stopFollowing();
@@ -1137,7 +1145,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,ow
   const timer=setInterval(()=>{if(socket&&!stopping&&!analysisTask&&captureRecording)updateRecording(captureRecording);},60000);
   const remoteTimer=setInterval(()=>{if(!disposed&&(!socket||!feedConnected||meeting.recordings.some(r=>r.transcription?.phase==='verifying')))refresh().catch(()=>{});},3000);
   const unload=e=>{if(socket){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',unload);
-  current={dispose(){disposed=true;sheet.dispose();window.removeEventListener('pagehide',stopBrowserSpeech);followupsPanel.dispose();jiraFollowups.dispose();interventionsPanel.dispose();findingsPanel.dispose();eventFeed?.close();clearInterval(timer);clearInterval(remoteTimer);clearTimeout(searchTimer);resizeObserver.disconnect();waveform.dispose();answerResizeObserver.disconnect();window.removeEventListener('resize',updateDockSpace);window.removeEventListener('wheel',onReadIntent);window.removeEventListener('touchmove',onReadIntent);window.removeEventListener('keydown',onReadIntent);activity.close();answerDialog.close();recordingDialog.close();workspace.removeEventListener('focusin',onFocus);window.removeEventListener('beforeunload',unload);release();flush();$('#meeting-player')?.pause();$('#meeting-source-dialog')?.close();dock.remove();document.documentElement.classList.remove('meeting-open');document.documentElement.style.removeProperty('--meeting-dock-height');document.documentElement.style.removeProperty('--meeting-nav-height');if(socket?.readyState===WebSocket.OPEN)socket.send('stop');else socket?.close();}};
+  current={dispose(){disposed=true;disposeSplit();inlineActions.dispose();sheet.dispose();window.removeEventListener('pagehide',stopBrowserSpeech);followupsPanel.dispose();jiraFollowups.dispose();interventionsPanel.dispose();findingsPanel.dispose();eventFeed?.close();clearInterval(timer);clearInterval(remoteTimer);clearTimeout(searchTimer);resizeObserver.disconnect();waveform.dispose();answerResizeObserver.disconnect();window.removeEventListener('resize',updateDockSpace);window.removeEventListener('wheel',onReadIntent);window.removeEventListener('touchmove',onReadIntent);window.removeEventListener('keydown',onReadIntent);activity.close();answerDialog.close();recordingDialog.close();workspace.removeEventListener('focusin',onFocus);window.removeEventListener('beforeunload',unload);release();flush();$('#meeting-player')?.pause();$('#meeting-source-dialog')?.close();dock.remove();document.documentElement.classList.remove('meeting-open');document.documentElement.style.removeProperty('--meeting-dock-height');document.documentElement.style.removeProperty('--meeting-nav-height');if(socket?.readyState===WebSocket.OPEN)socket.send('stop');else socket?.close();}};
   status(meeting.status==='ended'?'Meeting ended':meeting.recording?'Recording on another page':meeting.recordings.length?'Audio saved':'Ready to record');draw();loadSelectedAudio();
   const route=location.hash.slice(1).split('/').map(decodeURIComponent);
   if(route[2]==='summary'||route[2]==='review'||(meeting.status==='ended'&&!['transcript','answers','passages'].includes(route[2])))setPanel('summary');

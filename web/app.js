@@ -4,7 +4,7 @@ import {mountAssistantVoice} from './assistant-voice-settings.js?v=1';
 let disposeAssistantVoice=()=>{};
 import {showMeetingDebug} from './meeting-debug.js?v=5';
 import { Voice } from './voice.js';
-import {showMeetings, leaveMeeting} from './meetings.js?v=jira-ux-2';
+import {showMeetings, leaveMeeting} from './meetings.js?v=sidebar-1';
 import {newProjectMeeting} from './meeting-project.js?v=jira-review-2';
 import { voiceControls, sessionHeader, updateVoiceUI } from './chat-ui.js';
 import {sessionStatus, filterSessions, privateContextForm, bindPrivateContext} from './session-ui.js?v=project-simple-3';

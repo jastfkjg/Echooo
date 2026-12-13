@@ -332,6 +332,8 @@ def test_review_action_from_transcript_or_summary(app, client, jira, other, deci
     assert result['status'] == ('applied' if decision == 'create' else 'skipped')
     if decision == 'create':
         assert result['ticket']['key'] == reply.json()['result']['key']
+        assert result['project_name'] == draft['draft']['project']['name']
+        assert result['issue_type'] == draft['draft']['issue_type']
     assert not client.get(inbox).json()
     assert client.get(base+'/findings').json()['findings'][0]['status'] == 'approved'
     assert client.post(path+'/confirm', json=approval).status_code == 409

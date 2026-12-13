@@ -13,8 +13,9 @@ export function ticketLink(ticket, compact=false) {
 
 export function ticketFacts(ticket) {
   if (!ticket.snapshot) return [['Jira','Open ticket for details']];
-  return [['Jira assignee',ticket.person || (ticket.assignee?'Assigned':'Unassigned')],
-    ['Jira due date',dateLabel(ticket.due) || 'No due date']];
+  const unavailable=field=>ticket.unknown_fields?.includes(field);
+  return [['Jira assignee',unavailable('assignee')?'Unavailable':ticket.person || (ticket.assignee?'Assigned':'Unassigned')],
+    ['Jira due date',unavailable('due')?'Unavailable':dateLabel(ticket.due) || 'No due date']];
 }
 
 export function operation(d) {

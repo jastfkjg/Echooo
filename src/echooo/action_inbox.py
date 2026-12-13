@@ -120,8 +120,11 @@ def install_action_inbox(app, store, owner, changes):
                         due=details.get('deadline') or details.get('deadline_text'),
                         status=status if status in {'applied', 'skipped', 'sending', 'uncertain'} else 'ready')
             if status == 'applied':
-                item.update(ticket=public_change(change)['result'], target=change['draft']['target'],
-                            edited=bool(change['draft'].get('fields')))
+                saved = public_change(change)
+                draft = saved['draft']
+                item.update(ticket=saved['result'], target=draft['target'], edited=bool(draft.get('fields')))
+                if draft['target'] == 'create':
+                    item.update(project_name=draft.get('project', {}).get('name'), issue_type=draft.get('issue_type'))
             elif status in UNCONFIRMED:
                 if pending[f['id']].get('delivery', {}).get('revision') != change['revision']:
                     continue

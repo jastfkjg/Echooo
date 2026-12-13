@@ -41,16 +41,21 @@ test('queue prioritizes delivery and blockers, retains all overflow and saved qu
   items[4]={...items[4],state:{task_priority:'blocking'}};
   items.push({...p,id:'speaking',status:'speaking'},{...p,id:'saved',status:'deferred'}, {...p,id:'dismissed',status:'rejected'});
   const original=JSON.stringify(items),queue=suggestionQueue(items);
-  assert.deepEqual(queue.visible.map(p=>p.id),['speaking','4','0']);
-  assert.deepEqual(queue.more.map(p=>p.id),['1','2','3']);
+  assert.deepEqual(queue.pending.map(p=>p.id),['speaking','4','0','1','2','3']);
   assert.deepEqual(queue.saved.map(p=>p.id),['saved']);
   assert.deepEqual(queue.history.map(p=>p.id),['dismissed']);
   assert.equal(JSON.stringify(items),original);
-  const html=suggestionQueueHTML(queue,p=>interventionHTML(p));
-  assert.match(html,/<details data-suggestion-details="queue"><summary>More questions · 3/);
+  const row=(proposal,index,total)=>interventionHTML(proposal,[],false,{index,total});
+  const html=suggestionQueueHTML(suggestionQueue(items,'3'),row);
+  assert.match(html,/data-intervention="speaking"/);
   assert.match(html,/Saved for later · 1/);
-  assert.equal((html.match(/data-intervention=/g)||[]).length,items.length);
-  assert.deepEqual(suggestionQueue(items,'3').visible.map(p=>p.id),['speaking','3','4']);
+  assert.equal((html.match(/data-intervention=/g)||[]).length,3);
+  const page=suggestionQueueHTML(suggestionQueue(items.slice(0,5),'3'),row);
+  assert.match(page,/data-intervention="3"/);
+  assert.match(page,/5 \/ 5/);
+  assert.match(page,/Next question/);
+  assert.equal((page.match(/data-intervention=/g)||[]).length,1);
+  assert.equal(suggestionQueue(items.slice(0,5),'missing').index,0);
 });
 test('private suggestions escape model text and show explicit speech approval controls',()=>{
   const html=interventionHTML(p);

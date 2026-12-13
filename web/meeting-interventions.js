@@ -18,10 +18,12 @@ export function speechRequirement(meeting, localRecording, audioAvailable){
   return '';
 }
 
-export function suggestionQueue(items, editingId=null){
-  const priority=p=>['approved','speaking'].includes(p.status)?0:p.id===editingId?1:p.state?.task_priority==='blocking'||p.kind==='contradiction'?2:3;
+export function suggestionQueue(items, selectedId=null){
+  const priority=p=>['approved','speaking'].includes(p.status)?0:p.state?.task_priority==='blocking'||p.kind==='contradiction'?2:3;
   const pending=items.filter(p=>active(p)&&p.status!=='deferred').sort((a,b)=>priority(a)-priority(b)||(a.created_at||0)-(b.created_at||0));
-  return {visible:pending.slice(0,3),more:pending.slice(3),saved:items.filter(p=>p.status==='deferred'),history:items.filter(p=>!active(p))};
+  // Follow the selected question across polling, keeping playback controls reachable.
+  const index=pending.length&&priority(pending[0])===0 ? 0 : Math.max(0,pending.findIndex(p=>p.id===selectedId));
+  return {pending,index,saved:items.filter(p=>p.status==='deferred'),history:items.filter(p=>!active(p))};
 }
 
 export function unaskedTaskGaps(tasks=[],items=[]){
@@ -31,11 +33,11 @@ export function unaskedTaskGaps(tasks=[],items=[]){
 }
 
 export function suggestionQueueHTML(queue,row,tracking=''){
-  return queue.visible.map(row).join('')+
-    (queue.more.length?`<details data-suggestion-details="queue"><summary>More questions · ${queue.more.length}</summary>${queue.more.map(row).join('')}</details>`:'')+
-    (queue.saved.length?`<details data-suggestion-details="saved"><summary>Saved for later · ${queue.saved.length}</summary>${queue.saved.map(row).join('')}</details>`:'')+
+  const {pending,index}=queue;
+  return (pending.length?row(pending[index],index,pending.length):'')+
+    (queue.saved.length?`<details data-suggestion-details="saved"><summary>Saved for later · ${queue.saved.length}</summary>${queue.saved.map(p=>row(p)).join('')}</details>`:'')+
     tracking+
-    (queue.history.length?`<details data-suggestion-details="history"><summary>Previous suggestions · ${queue.history.length}</summary>${queue.history.map(row).join('')}</details>`:'');
+    (queue.history.length?`<details data-suggestion-details="history"><summary>Previous suggestions · ${queue.history.length}</summary>${queue.history.map(p=>row(p)).join('')}</details>`:'');
 }
 
 // Presentation only: keep every original evidence ID and never rewrite its words.
@@ -74,7 +76,7 @@ export function trackedGapsHTML(tasks,records=[],ended=false){
   return `<section class="tracked-gaps"><h3>Tracked gaps <span class="suggestion-count">${tasks.length}</span></h3><p class="sr-only">${ended?'Unresolved details at the end of the meeting.':'Following the discussion before suggesting questions.'}</p>${tasks.slice(0,3).map(t=>trackedGapHTML(t,records)).join('')}${tasks.length>3?`<details data-suggestion-details="tracked-overflow"><summary>More tracked gaps · ${tasks.length-3}</summary>${tasks.slice(3).map(t=>trackedGapHTML(t,records)).join('')}</details>`:''}</section>`;
 }
 
-export function interventionHTML(p, reviews=[], ended=false, {local=false, speechBlocked=false, editing=null,records=[]}={}){
+export function interventionHTML(p, reviews=[], ended=false, {local=false, speechBlocked=false, editing=null,records=[],index=0,total=1}={}){
   const reviewable=['proposed','deferred','failed','cancelled'].includes(p.status)&&!ended;
   const edit=reviewable&&editing?.id===p.id;
   const evidence=evidenceGroups(p.evidence,records).map(g=>`<blockquote class="intervention-evidence"><p>${esc(g.quote)}</p><footer><span>${esc(g.speaker)} · ${stamp(g.start_ms)}${Math.floor(g.end_ms/1000)>Math.floor(g.start_ms/1000)?'–'+stamp(g.end_ms):''}</span><button class="meeting-text-button" data-proposal-source="${esc(g.items[0].utterance_id)}" data-proposal-sources="${esc(JSON.stringify(g.items.map(e=>e.utterance_id)))}">Open transcript</button></footer></blockquote>`).join('');
@@ -95,12 +97,18 @@ export function interventionHTML(p, reviews=[], ended=false, {local=false, speec
   const actions=reviewable?`<button class="btn primary suggestion-play" data-proposal-action="approve"${speechBlocked?' disabled aria-describedby="suggestion-speech-requirement"':''}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 2.5 9 5.5-9 5.5z"/></svg>${local?'Play locally':'Ask in meeting'}</button>
     ${edit?'<button class="btn" data-proposal-action="cancel-edit">Cancel edit</button>':menu}`
     :['approved','speaking'].includes(p.status)?'<button class="btn" data-proposal-action="cancel">Stop</button>':'';
-  return `<article class="intervention-row" data-intervention="${id}">${question}${actions?`<div class="suggestion-actions">${actions}</div>`:''}
+  const pager=total>1&&!edit&&!['approved','speaking'].includes(p.status)?
+    `<span class="suggestion-pages">
+      <button type="button" data-step="-1" aria-label="Previous question">‹</button>
+      <span aria-live="polite">${index+1} / ${total}</span>
+      <button type="button" data-step="1" aria-label="Next question">›</button>
+    </span>`:'';
+  return `<article class="intervention-row" data-intervention="${id}">${question}${actions||pager?`<div class="suggestion-actions">${actions}${pager}</div>`:''}
     ${p.state?.delivery_error?`<p class="meeting-warning">${esc(p.state.delivery_error)}</p>`:''}</article>`;
 }
 
 export function mountInterventions(root,{api,base,refresh,showSource,openFinding=()=>{},bindMenus=()=>{},getLocalRecording=()=>null,onLocalSpeech=async()=>{}}){
-  let snapshot, busy=false,disposed=false,localError='',refreshError='',editing=null,expanded=false,seenPending=false;
+  let snapshot, selectedId=null, busy=false,disposed=false,localError='',refreshError='',editing=null,expanded=false,seenPending=false;
   root.innerHTML='<div class="meeting-section-heading"><h2><button class="meeting-suggestions-toggle" data-toggle-suggestions aria-expanded="false" aria-controls="meeting-suggestions-content"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>Suggested questions <span data-suggestion-count>0</span><span data-tracked-gap-count hidden></span></button></h2><button class="meeting-icon-button" data-check-suggestions aria-label="Check for suggested questions" title="Check for suggested questions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.36-6.36L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.36 6.36L3 16M8 16H3v5"/></svg></button></div><p data-intervention-status role="status" aria-live="polite" hidden></p><p data-intervention-error role="alert"></p><div id="meeting-suggestions-content" data-intervention-list hidden></div><p id="suggestion-speech-requirement" data-speech-requirement hidden></p>';
   const status=root.querySelector('[data-intervention-status]'),error=root.querySelector('[data-intervention-error]'),requirement=root.querySelector('[data-speech-requirement]'),list=root.querySelector('[data-intervention-list]');
   const localSpeech=new LocalQuestionSpeech({api,base,
@@ -141,19 +149,20 @@ export function mountInterventions(root,{api,base,refresh,showSource,openFinding
     if(!busy)error.textContent=localError||refreshError||(ended||progress.phase==='checking'?'':progress.error)||'';
     root.querySelector('[data-check-suggestions]').disabled=busy||ended||progress.phase==='checking'||!progress.available;
     if(editing&&!items.some(p=>p.id===editing.id&&p.revision===editing.revision&&['proposed','deferred','failed','cancelled'].includes(p.status))){editing=null;error.textContent='This suggestion changed. Review the latest question.';}
-    const queue=suggestionQueue(items,editing?.id);
-    if(!seenPending && queue.visible.length && !ended){expanded=true;seenPending=true;}
+    const queue=suggestionQueue(items,editing?.id||selectedId);
+    if(!queue.pending.some(p=>p.id===selectedId))selectedId=null;
+    if(!seenPending && queue.pending.length && !ended){expanded=true;seenPending=true;}
     const reason=speechRequirement(value,getLocalRecording(),localSpeech.available);
     requirement.textContent=reason;
     requirement.hidden=!expanded||!reason||ended||!items.some(p=>['proposed','deferred','failed','cancelled'].includes(p.status));
     root.querySelector('[data-toggle-suggestions]').setAttribute('aria-expanded',String(expanded));
-    root.querySelector('[data-suggestion-count]').textContent=String(queue.visible.length+queue.more.length+queue.saved.length);
+    root.querySelector('[data-suggestion-count]').textContent=String(queue.pending.length+queue.saved.length);
     const trackedCount=root.querySelector('[data-tracked-gap-count]');
     trackedCount.hidden=!tracked.length;
     trackedCount.textContent=tracked.length?`· Tracked gaps ${tracked.length}`:'';
     list.hidden=!expanded;
     status.hidden=!expanded&&!busy&&!localSpeech.active&&!phaseMessage;
-    const row=p=>interventionHTML(p,(value.intervention_reviews||[]).filter(r=>r.intervention_id===p.id),ended,{local:isLocal(value),speechBlocked:!!reason,editing,records:value.utterances||[]});
+    const row=(p,index=0,total=1)=>interventionHTML(p,(value.intervention_reviews||[]).filter(r=>r.intervention_id===p.id),ended,{local:isLocal(value),speechBlocked:!!reason,editing,index,total,records:value.utterances||[]});
     const html=suggestionQueueHTML(queue,row,trackedGapsHTML(tracked,value.utterances||[],ended));
     if(list._html!==html){
       const opened=new Set([...list.querySelectorAll('details[open]')].map(d=>d.dataset.suggestionDetails));
@@ -165,6 +174,7 @@ export function mountInterventions(root,{api,base,refresh,showSource,openFinding
     }
     root.setAttribute('aria-busy',String(busy));
     list.querySelectorAll('[data-proposal-action]').forEach(b=>b.disabled=(busy&&b.dataset.proposalAction!=='cancel')||(b.dataset.proposalAction==='approve'&&!!reason));
+    list.querySelectorAll('[data-step]').forEach(b=>b.disabled=busy||!!editing);
     const draft=list.querySelector('[data-question-draft]');if(draft)draft.disabled=busy;
   }
   root.oninput=event=>{if(event.target.matches('[data-question-draft]')&&editing)editing.text=event.target.value;};
@@ -182,6 +192,14 @@ export function mountInterventions(root,{api,base,refresh,showSource,openFinding
       }
       return;
     }
+    if(button.dataset.step){
+      const {pending,index}=suggestionQueue(snapshot.interventions,selectedId);
+      if(pending.length<2)return;
+      selectedId=pending[(index+Number(button.dataset.step)+pending.length)%pending.length].id;
+      render(snapshot);
+      list.querySelector('[data-step="'+button.dataset.step+'"]')?.focus({preventScroll:true});
+      return;
+    }
     if(button.dataset.taskSource){
       const task=snapshot.tracked_tasks?.find(t=>t.id===button.dataset.taskSource);
       if(task)showSource({text:task.task,evidence_ids:JSON.parse(button.dataset.taskSources)});
@@ -196,6 +214,7 @@ export function mountInterventions(root,{api,base,refresh,showSource,openFinding
     const action=button.dataset.proposalAction;
     const menu=button.closest('.intervention-more');if(menu)menu.open=false;
     if(action==='edit'||action==='cancel-edit'){
+      if(action==='edit'&&p.status!=='deferred')selectedId=p.id;
       editing=action==='edit'?{id:p.id,revision:p.revision,text:p.question}:null;
       render(snapshot);
       if(editing)list.querySelector('[data-question-draft]')?.focus();
