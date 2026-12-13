@@ -93,12 +93,12 @@ def test_confirmed_recap_survives_new_speech_but_rechecks_original_evidence(clie
 
 def test_existing_confirmed_summary_without_evidence_ids_still_opens(client, app):
     from echooo.opening_recap import digest
-    m = create(client, 'Earlier meeting')
+    m = create(client, 'Earlier meeting', without_project=True)
     content = 'The launch was approved.'
     assert client.post(path(m) + '/utterances', json={'content':content}).is_success
     ended(client, m)
     draft = preview(client, [m['id']])
-    target = create(client, 'Planning', source_meeting_ids=[m['id']], preview_id=draft['preview_id'])
+    target = create(client, 'Planning', without_project=True, source_meeting_ids=[m['id']], preview_id=draft['preview_id'])
     with app.state.store.scope(m['owner_id']) as r:
         row, = r.list(db.meeting_recaps, db.meeting_recaps.c.meeting_id == target['id'])
         revision = r.get(db.meetings, m['id'])['revision']
@@ -143,7 +143,7 @@ async def test_chat_once_and_independent_scoped_speech(client, app, monkeypatch)
     assert [s['key'] for s in draft['sections']] == ['summary','actions','questions']
     opts = dict(source_meeting_ids=ids, preview_id=draft['preview_id'])
     # Without a bot the page has the whole opening, local speech can read just one part.
-    offline = create(client, 'Local', **opts)
+    offline = create(client, 'Local', without_project=True, **opts)
     said = []
     async def synthesize(provider, text):
         said.append(text)
@@ -162,7 +162,7 @@ async def test_chat_once_and_independent_scoped_speech(client, app, monkeypatch)
     assert act(client, offline, 'played', result).is_success
     assert view(client, offline)['opening']['text'] == draft['text']
 
-    online = create(client, 'Online', **opts, voice_sections=['actions'])
+    online = create(client, 'Online', without_project=True, **opts, voice_sections=['actions'])
     with app.state.store.scope(online['owner_id']) as r:
         row, = r.list(db.meeting_recaps, db.meeting_recaps.c.meeting_id == online['id'])
         assert 'voice_sections' not in row['brief']
@@ -207,7 +207,7 @@ async def test_chat_once_and_independent_scoped_speech(client, app, monkeypatch)
 async def test_ambiguous_send_never_reposted_and_voice_off_by_default(client, app):
     m = source(client, app)
     draft = preview(client, [m['id']])
-    target = create(client, 'Online', source_meeting_ids=[m['id']], preview_id=draft['preview_id'])
+    target = create(client, 'Online', without_project=True, source_meeting_ids=[m['id']], preview_id=draft['preview_id'])
     agent = connect_agent(client, app, target['id'])
     calls = []
     async def timeout_after_post(provider, text, *, exact):
@@ -271,7 +271,7 @@ async def test_saved_notes_and_model_outage_recovery():
 async def test_admission_posts_chat_before_audio_permission(client, app):
     m = source(client, app)
     draft = preview(client, [m['id']])
-    target = create(client, 'Admission', source_meeting_ids=[m['id']], preview_id=draft['preview_id'])
+    target = create(client, 'Admission', without_project=True, source_meeting_ids=[m['id']], preview_id=draft['preview_id'])
     from test_meeting_bots import invite
     manager = app.state.meeting_bots
     invite(client, path(target), 'https://zoom.us/j/123456789')

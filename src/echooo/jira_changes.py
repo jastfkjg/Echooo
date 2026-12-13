@@ -12,7 +12,7 @@ from echooo import database as db
 from echooo.contracts import Input
 from echooo.jira_cloud import JiraNotSent, display_binding, english_label, issue_type_name, one, segment
 from echooo.jira_progress import linked_rows, local_day, opening_report, opening_scope
-from echooo.meeting_findings import evidence_current
+from echooo.meeting_findings import evidence_current, review_paused, updating_transcripts
 from echooo.meeting_followups import settings_for
 from echooo.service import Problem, need
 
@@ -75,6 +75,8 @@ def source(r, mid, fid, *, include_provisional=False):
     if (finding['kind'] != 'action_item' or finding['status'] not in allowed
             or superseded or not passages or not all(passages.values()) or not evidence_current(finding, passages)):
         raise Problem('Review the current action and its evidence before preparing a Jira change.', 409)
+    if review_paused(finding, updating_transcripts(r, mid), extracting=False):
+        raise Problem('The recording is being verified. Review the action again when verification finishes.', 409)
     return finding
 
 

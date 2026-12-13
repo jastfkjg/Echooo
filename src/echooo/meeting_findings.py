@@ -232,6 +232,21 @@ class FindingReview(Input):
     evidence_token: str | None = None
 
 
+def updating_transcripts(r, mid):
+    return {row['recording_id']: row['state']['phase']
+            for row in r.list(db.recording_transcriptions, db.recording_transcriptions.c.meeting_id == mid)
+            if row['state'].get('phase') in {'connecting', 'live', 'reconnecting', 'verifying'}}
+
+
+def review_paused(finding, updating, extracting):
+    # A live action cites saved turns, never partial speech. Subsequent extraction
+    # checks revisions before merging, and every Jira write rechecks the evidence.
+    phases = {updating.get(e['recording_id']) for e in finding['evidence']} - {None}
+    if finding['kind'] == 'action_item':
+        return 'verifying' in phases
+    return bool(phases) or extracting
+
+
 class MeetingFindings:
     def __init__(self, store, ai, feed, enabled=True):
         self.store, self.ai, self.feed, self.enabled = store, ai, feed, enabled
@@ -282,7 +297,8 @@ class MeetingFindings:
             findings = enriched
             progress = r.list(db.meeting_finding_progress, db.meeting_finding_progress.c.meeting_id == mid)
             state = {k: progress[0][k] for k in ('phase', 'error')} if progress else {'phase': 'idle', 'error': ''}
-            state['updating_recordings'] = [t['recording_id'] for t in r.list(db.recording_transcriptions, db.recording_transcriptions.c.meeting_id == mid) if t['state'].get('phase') in {'connecting', 'live', 'reconnecting', 'verifying'}]
+            updating = updating_transcripts(r, mid)
+            state['updating_recordings'] = list(updating)
             processed = progress[0]['processed'] if progress else {}
             state['pending'] = sum(processed.get(u['id']) != source_hash(u) for u in sources.values())
             state['pending_by_recording'] = {}
@@ -310,6 +326,7 @@ class MeetingFindings:
                 and f['evidence_current'] and f['id'] not in replaced]
             unresolved_replacements = {f.get('details', {}).get('supersedes') for f in findings if f['status'] == 'provisional'}
             for f in findings:
+                f['review_paused'] = review_paused(f, updating, (who, mid) in self.tasks)
                 f['replacement_pending'] = f['id'] in unresolved_replacements
                 f['superseded'] = f['id'] in replaced
             record = {'title': meeting['title'], 'summary': '\n'.join(f['statement'] + ('\n' + f['details']['answer'] if f.get('details', {}).get('resolved') and f['details'].get('answer') else '') for f in approved)}
@@ -563,10 +580,7 @@ class MeetingFindings:
                 f = need(r.get(db.meeting_findings, fid), 'Finding')
                 if f['meeting_id'] != mid:
                     raise Problem('Finding is outside this meeting.', 404)
-                recording_ids = {e['recording_id'] for e in f['evidence']}
-                transcribing = any(t['recording_id'] in recording_ids and t['state'].get('phase') in {'connecting', 'live', 'reconnecting', 'verifying'}
-                    for t in r.list(db.recording_transcriptions, db.recording_transcriptions.c.meeting_id == mid))
-                if transcribing or (who, mid) in self.tasks:
+                if review_paused(f, updating_transcripts(r, mid), (who, mid) in self.tasks):
                     raise Problem('Review is paused while the transcript and findings are updating. Try again when processing finishes.', 409)
                 if f['revision'] != data.revision or f['status'] == 'rejected':
                     raise Problem('This finding has changed. Refresh before reviewing.', 409)

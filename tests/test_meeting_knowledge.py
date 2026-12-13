@@ -49,7 +49,7 @@ def test_project_selection_automatically_includes_only_eligible_project_knowledg
     assert [x['id'] for x in context['knowledge']]==[approved['id']]
     assert other['content'] not in str(context) and private['content'] not in str(context)
     assert TestClient(app).get(f'/api/meetings/{mid}/knowledge').status_code==401
-    no_project=meeting(client)
+    no_project=client.post('/api/meetings', json={'title':'Private', 'without_project':True}).json()
     assert not k.context(m['owner_id'],no_project['id'],'release')[0]['knowledge']
     assert client.get('/api/meetings').json()[0]['project_name'] is None
 
@@ -371,3 +371,16 @@ def test_large_projects_have_no_manual_selection_limit_and_retrieve_relevant_fac
     context,_=k.context(m['owner_id'],m['id'],'GitHub repository link')
     assert target['id'] in [x['id'] for x in context['knowledge']]
     assert len(context['knowledge'])<=12
+
+
+def test_default_meeting_project_is_owner_scoped_and_can_be_declined(client, app):
+    default = next(d for d in client.get('/api/domains').json() if d['name'] == 'default')
+    shareable = memory(client, default['id'])
+    memory(client, default['id'], 'Private planning', visibility='private')
+    for extra in ({}, {'project_id':None}, {'project_id':''}):
+        m = client.post('/api/meetings', json={'title':'Review', **extra}).json()
+        cfg = client.get('/api/meetings/'+m['id']+'/knowledge').json()
+        assert cfg['project_id'] == default['id']
+        assert cfg['memory_ids'] == [shareable['id']]
+    assert client.post('/api/meetings', json={'title':'Conflict', 'project_id':default['id'],
+                                               'without_project':True}).status_code == 400

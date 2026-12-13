@@ -4,7 +4,7 @@ import {button, draftContent, editContent, evidence, operation, ticketFacts, tic
 
 export const itemCount = n => n === 1 ? '1 action item' : n + ' action items';
 const labels={create:'Create in Jira',link:'Link ticket',update:'Update in Jira'};
-const headings={create:'Review new ticket',link:'Review link',update:'Review changes',choose:'Choose a ticket'};
+const headings={create:'New Jira ticket',link:'Review link',update:'Review changes',choose:'Choose a ticket'};
 const completed={create:'Jira ticket created',link:'Jira ticket linked',update:'Jira ticket updated'};
 const keep=button('keep','Keep in Echooo','subtle');
 
@@ -17,7 +17,7 @@ export function reviewQueue(items,group){
 
 export function mountActionReview({api, onChange, onDraft, focusFallback, returnToItem=false}) {
   const panel=document.createElement('dialog');
-  panel.className='action-review-sheet';
+  panel.className='action-review-sheet ar-ticket';
   panel.setAttribute('aria-labelledby','action-review-heading');
   panel.innerHTML=`<header class="ar-head"><div><p data-meeting></p><h2 id="action-review-heading" tabindex="-1"></h2></div>
     <button type="button" data-ar="close" aria-label="Close action review">×</button></header>
@@ -47,7 +47,7 @@ export function mountActionReview({api, onChange, onDraft, focusFallback, return
     const submit=op==='choose'?button('new','New ticket…'):
       labels[op]&&!d.missing.length&&!d.unsupported.length?button(op,labels[op],'primary'):'';
     show(headings[op],draftContent(item,d),keep+submit,
-      item.status==='provisional'?'Saving also confirms this action in the meeting record.':'');
+      item.status==='provisional'?'Saving confirms this action in Echooo.':'');
   }
   function failed(error) {
     show('Review action item',`<h3>${esc(item.statement)}</h3>${evidence(item)}`,

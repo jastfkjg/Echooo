@@ -9,7 +9,9 @@ that meeting. There is no separate memory-selection or disclosure checkbox.
 1. Expand **Project knowledge** in the sidebar to create a project or use an existing one.
 2. Add confirmed memories. Mark information **Shareable** if it may be used in project
    meetings. Private, audience-restricted, expired and unreviewed information is excluded.
-3. Create a meeting and select the project. Its eligible memories are available immediately.
+3. New meetings start in `default` unless you choose a project or start from a project
+   filter. Continuing a meeting keeps its project. Choose **No project** to use only
+   the meeting discussion. Existing meetings keep their original project settings.
 4. Open the project name to set an optional meeting goal. **Knowledge** previews available
    memories; **More options** adds reference projects.
 

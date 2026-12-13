@@ -361,8 +361,14 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,ow
     },
   });
   if(!browserSpeech.available){$('#recording-answer-enabled').checked=false;$('#recording-answer-enabled').disabled=true;}
+  function openFinding(fid){
+    const f=meeting.findings?.find(item=>item.id===fid);
+    if(f?.evidence?.[0])selectRecording(f.evidence[0].recording_id||'notes');
+    setPanel('summary');
+    findingsPanel.reveal(fid);
+  }
   const interventionsPanel=mountInterventions($('#meeting-interventions'),{api,base,refresh,openDialog,showSource,bindMenus,
-    openFinding:fid=>{const f=meeting.findings?.find(item=>item.id===fid);if(f?.evidence?.[0])selectRecording(f.evidence[0].recording_id||'notes');setPanel('summary');findingsPanel.reveal(fid);},
+    openFinding,
     getLocalRecording:()=>!disposed&&!stopping&&capture&&context?.state==='running'&&socket?.readyState===WebSocket.OPEN?captureRecording:null,
     onLocalSpeech:active=>{if(active)followupsPanel.stop();return browserSpeech.guard(active);},
     });
@@ -425,7 +431,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,ow
       jumpToPassage(uid);
     }});
   const reviewError=$('#jira-review-error');
-  const inlineActions=mountInlineActions($('#meeting-inline-actions'),{api,base,getPanel:()=>activePanel,openDraft,
+  const inlineActions=mountInlineActions($('#meeting-inline-actions'),{api,base,getPanel:()=>activePanel,openDraft,openFinding,
     onError(){
       enterReview=false;
       reviewError.hidden=!meeting.followups?.jira_review_scope;
@@ -1129,7 +1135,7 @@ export async function showMeetings({api,shell,openDialog,field,navigate,toast,ow
   $('#bot-chat-enabled').onchange=updateAgent;$('#bot-voice-enabled').onchange=updateAgent;
   $('#meeting-end').onclick=async event=>{event.currentTarget.closest('details').open=false;try{await requestAnalysis();meeting=await api(`${base}/end`,'POST');status('Meeting ended');draw();}catch(e){toast(e.message);}};
   const timer=setInterval(()=>{if(socket&&!stopping&&!analysisTask&&captureRecording)updateRecording(captureRecording);},60000);
-  const remoteTimer=setInterval(()=>{if(!disposed&&(!socket||meeting.recordings.some(r=>r.transcription?.phase==='verifying')))refresh().catch(()=>{});},3000);
+  const remoteTimer=setInterval(()=>{if(!disposed&&(!socket||!feedConnected||meeting.recordings.some(r=>r.transcription?.phase==='verifying')))refresh().catch(()=>{});},3000);
   const unload=e=>{if(socket){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',unload);
   current={dispose(){disposed=true;sheet.dispose();window.removeEventListener('pagehide',stopBrowserSpeech);followupsPanel.dispose();jiraFollowups.dispose();interventionsPanel.dispose();findingsPanel.dispose();eventFeed?.close();clearInterval(timer);clearInterval(remoteTimer);clearTimeout(searchTimer);resizeObserver.disconnect();waveform.dispose();answerResizeObserver.disconnect();window.removeEventListener('resize',updateDockSpace);window.removeEventListener('wheel',onReadIntent);window.removeEventListener('touchmove',onReadIntent);window.removeEventListener('keydown',onReadIntent);activity.close();answerDialog.close();recordingDialog.close();workspace.removeEventListener('focusin',onFocus);window.removeEventListener('beforeunload',unload);release();flush();$('#meeting-player')?.pause();$('#meeting-source-dialog')?.close();dock.remove();document.documentElement.classList.remove('meeting-open');document.documentElement.style.removeProperty('--meeting-dock-height');document.documentElement.style.removeProperty('--meeting-nav-height');if(socket?.readyState===WebSocket.OPEN)socket.send('stop');else socket?.close();}};
   status(meeting.status==='ended'?'Meeting ended':meeting.recording?'Recording on another page':meeting.recordings.length?'Audio saved':'Ready to record');draw();loadSelectedAudio();

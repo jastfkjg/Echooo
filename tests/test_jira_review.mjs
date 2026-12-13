@@ -49,3 +49,12 @@ test('receipts use verified Jira fields and keep the ticket link on failed readb
   assert.deepEqual(ticketFacts(ticket),[['Jira','Open ticket for details']]);
   assert.match(ticketLink({key:'DEL-12',url:draft.site+'/browse/DEL-12'}),/Open DEL-12 in Jira \(new tab\)/);
 });
+
+test('creation shows the actual Jira title once and omits the meeting excerpt',()=>{
+  const html=draftContent(item,{...draft,summary:'Send <updated> report'});
+  assert.match(html,/Delivery \(DEL\) · atlas.atlassian.net/);
+  assert.equal(html.split('Send &lt;updated&gt; report').length,2);
+  assert.doesNotMatch(html,/Meeting excerpt|Send the report|&lt;draft&gt;/);
+  assert.match(html,/Edit fields/);
+  assert.match(html,/Link an existing ticket/);
+});

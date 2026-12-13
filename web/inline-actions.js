@@ -4,7 +4,9 @@ import {dateLabel,ticketFacts,ticketLink} from './jira-meeting.js';
 
 function rowHTML(item) {
   let outcome='',action='';
-  if(item.status==='applied'){
+  if(item.status==='local'){
+    action='<button class="btn" type="button" data-review-inline>Review action →</button>';
+  } else if(item.status==='applied'){
     const label=item.target==='create'?'Jira ticket created':item.edited?'Jira ticket updated':'Jira ticket linked';
     outcome=`<span class="inline-action-receipt"><span aria-hidden="true">✓</span> ${label}</span>`;
     action=ticketLink(item.ticket);
@@ -22,7 +24,7 @@ function rowHTML(item) {
     ${outcome}</div>${action}</article>`;
 }
 
-export function mountInlineActions(root,{api,base,getPanel,openDraft,onRows=()=>{},onError=()=>{}}){
+export function mountInlineActions(root,{api,base,getPanel,openDraft,openFinding,onRows=()=>{},onError=()=>{}}){
   let items=[],expanded=false,signature=null,version=0,lastQuery=0,markup='',scope;
   const body=root.querySelector('[data-items]'), title=root.querySelector('h2');
   function render(){
@@ -55,13 +57,23 @@ export function mountInlineActions(root,{api,base,getPanel,openDraft,onRows=()=>
     render();
 
     const next=JSON.stringify([meeting.status,meeting.finding_progress?.phase,meeting.finding_progress?.updating_recordings,
-      (meeting.findings||[]).map(f=>[f.id,f.revision,f.evidence_current,f.superseded,f.replacement_pending])]);
+      (meeting.findings||[]).map(f=>[f.id,f.revision,f.review_paused,f.evidence_current,f.superseded,f.replacement_pending])]);
     if(next===signature && Date.now()-lastQuery<8000)return;
     signature=next;lastQuery=Date.now();
     const request=++version;
     try{
       const entries=await api(base+'/action-inbox/surface');
-      if(request===version && root.isConnected){items=entries;onRows(items,true);render();}
+      if(request===version && root.isConnected){
+        // Unbound meetings still have reviewable actions, but no Jira queue.
+        const local=meeting.followups?.jira_review_scope ? [] : (meeting.findings||[])
+          .filter(f=>f.kind==='action_item' && f.status==='provisional' && !f.review_paused &&
+            f.evidence_current && !f.superseded && !f.replacement_pending && !entries.some(e=>e.id===f.id))
+          .reverse().map(f=>({id:f.id,title:f.statement,status:'local',owner:f.details?.owner,
+            due:f.details?.deadline||f.details?.deadline_text}));
+        items=[...local,...entries];
+        onRows(entries,true);
+        render();
+      }
     }catch{
       if(request===version && root.isConnected){signature=null;onError();}
     }
@@ -80,7 +92,11 @@ export function mountInlineActions(root,{api,base,getPanel,openDraft,onRows=()=>
     const el=e.target.closest('button');
     if(!el)return;
     if(el.hasAttribute('data-expand')){expanded=!expanded;render();return;}
-    if(el.hasAttribute('data-review-inline'))openDraft(el.closest('[data-item]').dataset.item,el);
+    if(el.hasAttribute('data-review-inline')){
+      const id=el.closest('[data-item]').dataset.item;
+      if(items.find(item=>item.id===id)?.status==='local')openFinding(id);
+      else openDraft(id,el);
+    }
   };
   return {update,apply,focusTarget,invalidate(){signature=null;++version;}};
 }

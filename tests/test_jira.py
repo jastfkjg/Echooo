@@ -505,3 +505,74 @@ def test_uncertain_delivery_stays_visible_and_rechecks_before_resolution(app, cl
         if resolution=='retry':
             assert client.post(path+'/stage',json={}).json()['status']=='draft'
     assert len(jira.writes)==1
+
+
+@pytest.mark.parametrize('case', ['create', 'keep', 'corrected', 'verifying'])
+def test_review_saved_action_before_recording_stops(app, client, jira, case):
+    import asyncio
+    from echooo.models import STTEvent, STTEventType
+    from test_meeting_findings import await_findings
+
+    connect(client)
+    default = next(d['id'] for d in client.get('/api/domains').json() if d['name'] == 'default')
+    client.put('/api/jira/projects/'+default, json={'site_id':'site','project_id':'100','type_id':'1'}).raise_for_status()
+    meeting = client.post('/api/meetings', json={'title':'Live review'}).json()
+    mid, who = meeting['id'], meeting['owner_id']
+    base = '/api/meetings/'+mid
+    assert client.get(base).json()['knowledge']['project_id'] == default
+    manager = app.state.meeting_findings
+    transcriptions = app.state.meeting_transcriptions
+    gate = asyncio.Event()
+
+    class Model:
+        async def json_call(self, prompt, data, fast=False):
+            if data['existing_findings']:
+                await gate.wait()
+                return {'findings':[]}
+            row = data['new_records'][0]
+            return {'findings':[dict(kind='action_item', statement=row['content'],
+                evidence=[dict(utterance_id=row['id'], quote=row['content'])])]}
+
+    manager.enabled, manager.delay, manager.ai = True, 0, Model()
+    with client.websocket_connect('/ws/meetings/'+mid) as ws:
+        assert ws.receive_json()['type'] == 'warning'
+        rid = ws.receive_json()['recording']['id']
+        ws.send_bytes(bytes(64000))
+        assert ws.receive_json()['type'] == 'saved'
+        transcriptions.state(who, mid, rid, phase='live')
+        writer = transcriptions.writer(who, mid, rid)
+        def say(turn, text):
+            event = STTEvent(type=STTEventType.FINAL, transcript=text, raw={'turn_order':turn,
+                'speaker_label':'B','words':[{'text':text,'start':(turn-1)*1000,'end':turn*1000}]})
+            return client.portal.call(writer.consume, event, 0, 1, 2000)[0]
+        first = say(1, 'I will send the budget estimates for review.')
+        await_findings(client, base)
+        say(2, 'Let us move on to the next topic.')
+        try:
+            await_findings(client, base, phase='processing')
+            assert client.get(base).json()['recording']
+            inbox = base+'/action-inbox'
+            action, = client.get(inbox+'/surface').json()
+            assert action['status'] == 'ready'
+            path = inbox+'/'+action['id']
+            draft = client.post(path+'/stage', json={}).json()
+            assert not jira.writes
+            if case == 'corrected':
+                with app.state.store.scope(who) as r:
+                    r.change(db.utterances, first['id'], content='There was no commitment.')
+            if case == 'verifying':
+                transcriptions.state(who, mid, rid, phase='verifying')
+            blocked = case in ('corrected', 'verifying')
+            approval = dict(revision=draft['revision'], decision='keep' if case=='keep' else 'create')
+            reply = client.post(path+'/confirm', json=approval)
+            assert reply.status_code == (409 if blocked else 200), reply.text
+            if blocked:
+                assert not client.get(inbox+'/surface').json()
+            else:
+                assert reply.json()['status'] == ('skipped' if case=='keep' else 'applied')
+                assert client.post(path+'/confirm', json=approval).status_code == 409
+            assert len(jira.writes) == int(case=='create')
+        finally:
+            client.portal.call(gate.set)
+        ws.send_text('stop')
+        assert ws.receive_json()['type'] == 'stopped'

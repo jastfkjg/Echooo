@@ -224,7 +224,7 @@ def test_series_search_groups_history_and_previews_only_current_shared_items(cli
     renamed = create(client, 'Customer care', previous_id=support['id'])
     ended(client, renamed)
     for title, project in [('Architecture', team), ('Staff', ops), ('Projectless', None), ('Operations', ops)]:
-        ended(client, create(client, title, project))
+        ended(client, create(client, title, project, without_project=project is None))
     create(client, 'Still live', team)
     ended(other, create(other, 'Support_100% private', domain(other, 'Private')))
 
@@ -260,7 +260,7 @@ def test_link_before_participation_inherits_project_preserves_goal_and_rechecks_
     assert review(client, source, 'share', ended(client, source)).is_success
     different = create(client, 'Ops weekly', ops)
     ended(client, different)
-    new = create(client, 'Host title', goal='Host goal')
+    new = create(client, 'Host title', without_project=True, goal='Host goal')
     scoped = create(client, 'Planning', ops)
     foreign = create(other, 'Private weekly', domain(other, 'Private'))
     ended(other, foreign)
@@ -291,7 +291,7 @@ def test_link_before_participation_inherits_project_preserves_goal_and_rechecks_
     assert link(new, different, ops).status_code == 409
     assert not view(client, source)['can_continue']
     assert link(source, different, ops).status_code == 409
-    fresh = create(client, 'No project yet')
+    fresh = create(client, 'No project yet', without_project=True)
     assert link(fresh, source, team).is_success
     assert client.get(path(fresh)).json()['knowledge']['project_id'] == team
     active = create(client, 'In progress', team)
@@ -314,7 +314,7 @@ def test_per_meeting_picker_and_opening_card_match_across_projects(client, app, 
     external = create(client, 'Rollout', platform)
     add_item(client, app, external, 'Alice will send the rollout plan on Friday.', 'action_item', deadline_text='Friday')
     assert review(client, external, 'share', ended(client, external)).is_success
-    blank = create(client, 'Projectless')
+    blank = create(client, 'Projectless', without_project=True)
     assert client.post(path(blank) + '/utterances', json={'content':'Planning starts today.'}).is_success
     ended(client, blank)
     live = create(client, 'Ongoing', support)
@@ -330,7 +330,7 @@ def test_per_meeting_picker_and_opening_card_match_across_projects(client, app, 
     assert 'ticket 3' not in str(rows)
     picked = [first['id'], external['id']]
     expected = sorted((i for m in rows if m['id'] in picked for i in m['preview']), key=lambda i:i['rank'])[:3]
-    target = create(client, 'Mixed agenda', source_meeting_ids=picked)
+    target = create(client, 'Mixed agenda', without_project=True, source_meeting_ids=picked)
     detail = client.get(path(target)).json()
     assert detail['knowledge']['project_id'] is None
     assert detail['followups']['source_meeting_ids'] == picked

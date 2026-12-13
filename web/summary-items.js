@@ -22,6 +22,7 @@ function categoryIcon(kind){
 const btn=(cmd,text,style='summary-text')=>`<button type="button" class="${style}" data-cmd="${cmd}">${text}</button>`;
 const isPending=(f,j)=>needsReview(f)||(!f.superseded&&['ready','uncertain','sending'].includes(j?.status));
 function held(f,m){
+  if(f.review_paused!==undefined)return f.review_paused;
   const phase=m.finding_progress||{};
   return ['processing','queued','retrying'].includes(phase.phase) ||
     (f.evidence||[]).some(e=>phase.updating_recordings?.includes(e.recording_id));
@@ -96,9 +97,9 @@ export function mountSummaryItems(root,{api,base,controls,getMeeting,getScope,op
     if(!form)return;
     const f=find(editing?.id);
     const stale=!f||f.revision!==editing.revision||f.evidence_token!==editing.evidence_token;
-    const locked=stale||held(editing,meeting)||busy;
+    const locked=stale||held(f,meeting)||busy;
     form.querySelectorAll('select,input,textarea,button').forEach(el=>{if(el.dataset.cmd!=='cancel')el.disabled=locked;});
-    form.querySelector('[data-edit-note]').textContent=stale?'This item changed. Cancel and reopen it to see the latest version.':held(editing,meeting)?'The transcript is updating.':'';
+    form.querySelector('[data-edit-note]').textContent=stale?'This item changed. Cancel and reopen it to see the latest version.':held(f,meeting)?'The transcript is updating.':'';
   }
   let recording,allPending=false,draftIds=[];
   function render(m=getMeeting()){

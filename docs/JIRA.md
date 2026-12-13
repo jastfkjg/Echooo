@@ -19,7 +19,7 @@ python3 -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token
 
 1. Sign in as an Echooo owner and open **Connections → Connect Jira**. Choose the site and approve the Atlassian consent screen.
 2. Select **Bind project**. Choose an unbound Echooo project, Jira site, target project and issue type. Select **Save binding**.
-3. Open a meeting in the bound Echooo project. During the meeting, action items appear below suggested questions in **Transcript**. After the meeting, open it from **Meetings** to see **Summary**. Use **Needs review** on the meeting list to find pending Jira work. The number on each meeting includes action items, comments and unconfirmed deliveries across all recordings.
+3. New meetings preselect `default` or the current project filter. Bind `default` to use Jira without choosing a project each time. During the meeting, action items appear below suggested questions in **Transcript**. After the meeting, open it from **Meetings** to see **Summary**. Use **Needs review** on the meeting list to find pending Jira work. The number on each meeting includes action items, comments and unconfirmed deliveries across all recordings.
 
 Each owner connects their own account. **Test connection** checks the current authorization and site read/write scopes without writing a ticket. Project permissions can still vary. The last result and check time appear beside the connection. If access expires, choose **Reconnect** and authorize all bound sites to keep the bindings.
 
@@ -27,7 +27,9 @@ Use **Edit** to compare the current and proposed destinations before confirming 
 
 ## Review and follow up
 
-During a meeting, select **Review Jira draft** on an action item in **Transcript**. Afterward, choose **Summary → Jira review** or the review shortcut on **Meetings**. A single pending item opens directly from the shortcut. The review panel shows the destination and meeting excerpt.
+During a meeting, select **Review Jira draft** on an action item in **Transcript**. Afterward, choose **Summary → Jira review** or the review shortcut on **Meetings**. A single pending item opens directly from the shortcut. The new ticket dialog shows the Jira destination, title, assignee and due date. Check the original passage under **Summary → Action items → Details**.
+
+With a live model, you can review actions as soon as Echooo extracts them from saved speech while recording continues. A change to the source or action invalidates the old draft. Review pauses during verification of the source recording. In meetings without a Jira binding, **Review action** opens the action in **Summary**.
 
 The queue lists unconfirmed deliveries first. Select a specific comment or action to review it. Each current draft shows whether it will create, link or update a ticket, or needs a match. **Review action** checks Jira for an action without a current draft. Opening the list itself does not prepare drafts.
 

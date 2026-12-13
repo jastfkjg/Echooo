@@ -42,7 +42,6 @@ def install_action_inbox(app, store, owner, changes):
                 return []
             rows = {c['finding_id']: c for c in r.list(db.jira_changes, db.jira_changes.c.meeting_id == mid)}
         view = app.state.meeting_findings.view(who, mid)
-        progress = view['finding_progress']
         items = []
         for item in view['findings']:
             row = rows.get(item['id'], {})
@@ -53,10 +52,10 @@ def install_action_inbox(app, store, owner, changes):
                         and row['draft']['project']['id'] == binding['project']['id']):
                     items.append({**item, 'delivery': public_change(row)})
             elif (status != 'applied' and (status != 'skipped' or item['id'] == reopen)
-                    and progress['phase'] not in {'processing', 'queued', 'retrying'}
+                    and not item['review_paused']
                     and item['kind'] == 'action_item' and item['status'] in {'provisional', 'approved', 'edited'}
                     and item['evidence_current'] and not item['superseded'] and not item['replacement_pending']
-                    and item['evidence'] and not any(e['recording_id'] in progress['updating_recordings'] for e in item['evidence'])):
+                    and item['evidence']):
                 items.append({**item, 'binding': binding['id'], 'account_id': binding['account_id'],
                               'change_revision': row.get('revision', 0),
                               'change_status': status, 'failure': row.get('result', {}).get('message')})

@@ -44,6 +44,7 @@ class NewMeetingInput(MeetingInput, RecapChoice):
     previous_id: str | None = None
     source_meeting_ids: list[str] | None = None
     new_project: DomainInput | None = None
+    without_project: bool = False
     goal: str = Field(default='', max_length=2000)
 
 
@@ -301,6 +302,8 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
             raise Problem('Choose the source meetings for this opening recap.')
         with store.scope(owner(request)) as r:
             project_id = data.project_id
+            if data.without_project and (project_id or data.new_project or data.previous_id):
+                raise Problem('Choose a project or select No project.')
             if data.previous_id:
                 if data.source_meeting_ids and not data.preview_id:
                     raise Problem('Choose a meeting series or individual meetings.')
@@ -311,6 +314,8 @@ def install_meetings(app, store, auth, ai, settings, owner, same_origin):
                 if project_id or data.previous_id:
                     raise Problem('Choose either a new project or an existing project.')
                 project_id = insert_domain(r, data.new_project)['id']
+            elif not project_id and not data.previous_id and not data.without_project:
+                project_id = db.ensure_default_domain(r.c, r.owner)['id']
             meeting = r.add(db.meetings, title=data.title, status="active", revision=1)
             if data.previous_id:
                 recap = meeting_followups.settings_for(r, meeting['id'])

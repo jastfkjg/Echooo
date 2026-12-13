@@ -67,18 +67,25 @@ export function draftContent(item,d) {
   if(deadline && deadline!==d.due && (!d.due || !edits.includes('due')))
     hints.push(`Confirm a date for “${deadline}”.`);
   const warnings=[...d.missing,...d.unsupported];
-  return `<h3>${esc(item.statement)}</h3>
-    <div class="ar-destination">${esc(d.project.name)} (${esc(d.project.key)}) · ${esc(new URL(d.site).hostname)}</div>
-    ${op==='choose'?'':`<section class="ar-preview">
-      <div class="ar-line"><h4>${t?issueLink(d,t)+' · '+esc(t.status):'New '+esc(d.issue_type)}</h4>
+  const destination=`<div class="ar-destination">${esc(d.project.name)} (${esc(d.project.key)}) · ${esc(new URL(d.site).hostname)}</div>`;
+  let summary='';
+  if(op==='create')summary=`<h3 class="ar-summary">${esc(d.summary)}</h3>`;
+  else if(t && (t.summary!==d.summary || d.summary!==item.statement)){
+    const before=t.summary!==d.summary?`<del>${esc(t.summary)}</del> → `:'';
+    summary=`<p>${before}${esc(d.summary)}</p>`;
+  }
+  const preview=`<section class="ar-preview">
+      <div class="ar-line"><h4>${t?issueLink(d,t)+' · '+esc(t.status):esc(d.issue_type)}</h4>
         ${button('edit','Edit fields','subtle')}</div>
-      ${d.summary!==item.statement || t?`<p>${t && t.summary!==d.summary?`<del>${esc(t.summary)}</del> → `:''}${esc(d.summary)}</p>`:''}
-      <dl class="ar-facts">${diff('Jira assignee',name,t && (t.person||'Unassigned'))}
-        ${diff('Due date',due,t && (dateLabel(t.due)||'No due date'))}</dl>
+      ${summary}
+      <dl class="ar-facts">${diff('Jira assignee',name,t && (t.person||'Unassigned'))}${diff('Due date',due,t && (dateLabel(t.due)||'No due date'))}</dl>
       ${hints.length?`<p class="ar-hint">${esc(hints.join(' '))}</p>`:''}
       ${warnings.length?`<p role="alert" class="meeting-warning">Check Jira fields · ${esc(warnings.join(', '))}</p>`:''}
       ${op==='link'?'<p class="ar-message">Linking leaves Jira fields unchanged.</p>':''}
-    </section>`}
+    </section>`;
+  if(op==='create')return `<div class="ar-create">${destination}${preview}${candidates(d)}</div>`;
+  return `<h3>${esc(item.statement)}</h3>${destination}
+    ${op==='choose'?'':preview}
     ${candidates(d)}
     ${t?button('new','Create a separate ticket','subtle ar-new'):''}
     ${evidence(item)}`;

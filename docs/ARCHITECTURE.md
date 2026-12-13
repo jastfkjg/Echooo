@@ -87,10 +87,11 @@ This is application-level deletion propagation. Already heard, captured, or expo
 
 ## Meeting capture and evidence
 
-`meetings.py` registers a separate owner-only HTTP and WebSocket surface. Meetings
-do not change private/delegated conversation permissions or inherit domain memories.
-Project meetings automatically retrieve current eligible shareable memories from their
-selected project; no default-domain or private-chat authorization is inherited.
+`meetings.py` registers a separate owner-only HTTP and WebSocket surface. Creating a
+meeting without a project ID selects the owner's `default` project. A continuation
+inherits its previous project. Set `without_project: true` to opt out explicitly.
+Meetings only retrieve eligible shareable memories from their configured projects.
+Private and delegated conversation permissions are independent.
 See [Project meetings](PROJECT_MEETINGS.md) for retrieval, citations and reviewed updates.
 New owned tables hold meetings, recording metadata, binary PCM parts, utterances,
 versioned analysis sections, and recording-level rolling overviews. Foreign keys cascade meeting deletion through all

@@ -6,12 +6,16 @@ export const projectOptions = (domains, selected) => '<option value="">No projec
 
 export function newProjectMeeting({api,openDialog,field,projects,projectId=null,previous,onCreate}) {
   const newProjectValue=':new';
+  const defaultProject=projects?.find(p=>p.name==='default');
+  // A renamed or deleted default is recreated by the server on first use.
+  const initialProject=projectId || defaultProject?.id || ':default';
   const title=field('title','Meeting title',previous?.title||'','text','required maxlength="120" placeholder="e.g. Weekly sync"');
   const project=previous
     ? `<p class="muted">Continuing ${esc(previous.title)} · ${esc(previous.project_name)}</p>`
-    : `<div class="form-field"><label for="new-project">Project <span class="muted">(optional)</span></label>
+    : `<div class="form-field"><label for="new-project">Project</label>
         <select id="new-project" name="project_id">
-          ${projectOptions(projects,projectId)}<option value="${newProjectValue}">+ New project…</option>
+          ${!defaultProject?`<option value=":default" ${initialProject===':default'?'selected':''}>default</option>`:''}
+          ${projectOptions(projects,initialProject)}<option value="${newProjectValue}">+ New project…</option>
         </select></div>
       <div id="inline-project" hidden><div class="form-field">
         <label for="new-project-name">Project name</label>
@@ -27,8 +31,9 @@ export function newProjectMeeting({api,openDialog,field,projects,projectId=null,
     <div id="opening-sources" ${previous?'':'hidden'}>${recapPickerHTML}</div>`;
   const modal=openDialog(previous?'Continue meeting':'New meeting',body,async fd=>{
     const choice=fd.get('project_id'), creating=choice===newProjectValue;
-    const data={title:fd.get('title'),project_id:creating?null:choice||null,goal:previous||choice?fd.get('goal'):''};
+    const data={title:fd.get('title'),project_id:creating||choice===':default'?null:choice||null,goal:previous||choice?fd.get('goal'):''};
     if(previous)data.previous_id=previous.id;
+    else if(!choice)data.without_project=true;
     if(creating)data.new_project={name:fd.get('project_name').trim()};
     const jira_source_meeting_ids=jira.selection();
     try {
@@ -43,7 +48,7 @@ export function newProjectMeeting({api,openDialog,field,projects,projectId=null,
   const toggle=modal.querySelector('#include-recap'),sources=modal.querySelector('#opening-sources');
   function syncRecap(){
     sources.hidden=!toggle.checked;
-    if(toggle.checked)picker.load(previous?null:modal.querySelector('#new-project').value);
+    if(toggle.checked)picker.load(previous?null:select.value===':default'?newProjectValue:select.value);
     else picker.disable();
   }
   toggle.onchange=syncRecap;
@@ -70,7 +75,7 @@ export function newProjectMeeting({api,openDialog,field,projects,projectId=null,
     modal.querySelector('#inline-project').hidden=!creating;
     name.disabled=!creating;
     modal.querySelector('#new-meeting-goal').hidden=!select.value;
-    jira.load(creating?null:select.value);
+    jira.load(creating||select.value===':default'?null:select.value);
     syncRecap();
     if(creating){validateName();name.focus();}
   }

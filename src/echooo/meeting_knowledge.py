@@ -1,7 +1,7 @@
 """Live project knowledge and evidence-backed meeting updates.
 
-Domains are project containers. A meeting never inherits the default domain or a
-private-chat identity. Retrieval is restricted before a model sees any facts.
+Meetings use the project saved when they were created or configured.
+They never inherit a private-chat identity. Retrieval is restricted before a model sees any facts.
 """
 from __future__ import annotations
 
