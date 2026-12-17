@@ -1,0 +1,46 @@
+* {box-sizing:border-box}
+body {
+  width:min(100% - 48px, 1000px);
+  margin:0 auto;
+  background:var(--bg);
+  color:var(--fg);
+  font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  overflow-wrap:anywhere;
+}
+a {color:var(--accent);text-underline-offset:3px}
+a:hover {text-decoration-thickness:2px}
+a:focus-visible {outline:2px solid var(--accent);outline-offset:4px}
+header,footer,.brand {display:flex;align-items:center;gap:10px}
+header,footer {justify-content:space-between;padding:22px 0;font-size:14px}
+header {border-bottom:1px solid var(--line)}
+footer {margin-top:56px;border-top:1px solid var(--line);color:var(--muted)}
+header a,nav a,footer a {font-weight:550;text-decoration:none}
+header a:hover,nav a:hover,footer a:hover {text-decoration:underline}
+.brand {color:var(--fg);font-size:21px;font-weight:650;letter-spacing:-.04em}
+.intro {padding:clamp(32px,6vw,68px) 0 30px}
+h1,h2 {margin:0;line-height:1.2;letter-spacing:-.035em;font-weight:650}
+h1 {font-size:clamp(36px,5vw,52px)}
+h2 {font-size:23px;letter-spacing:-.025em}
+.intro p {margin:10px 0 0;color:var(--muted);font-size:14px}
+.layout {display:grid;grid-template-columns:230px minmax(0, 66ch);gap:clamp(24px,6vw,72px)}
+nav {position:sticky;top:32px;align-self:start;display:grid;border-left:1px solid var(--line)}
+nav a {padding:8px 16px;font-size:14px;color:var(--muted)}
+nav a:hover,section:target h2 {color:var(--accent)}
+section {margin-top:32px;padding-top:28px;border-top:1px solid var(--line);scroll-margin-top:16px}
+article p {margin:14px 0 0}
+strong {font-weight:600}
+.lead {margin:0;font-size:18px;line-height:1.6}
+@media(max-width:760px) {
+  body {width:calc(100% - 36px)}
+  .layout {display:block}
+  nav {position:static;grid-template-columns:repeat(2,1fr);column-gap:12px;margin-bottom:24px;border:0}
+  nav a {padding:9px 0;line-height:1.4;color:var(--accent)}
+  .lead {font-size:17px}
+}
+@media print {
+  body {width:100%;background:white;color:black;font-size:11pt}
+  nav,footer,header>a:last-child {display:none}
+  .layout {display:block}
+  h2 {break-after:avoid}
+  a,.brand,section:target h2 {color:inherit}
+}

@@ -664,7 +664,8 @@ function bindActions(root=document) {
   });
 }
 function authPage(needsSetup) {
-  $('#app').innerHTML=`<div class="auth-appearance">${themePicker()}</div><main class="auth-page" id="main">${brand}<p class="eyebrow">Meeting agent</p><h1>${needsSetup?'Create your private workspace':'Welcome back'}</h1><form id="auth-form"><div class="form-error" role="alert"></div>${field('name','Username','','text','required minlength="2" maxlength="60" autocomplete="username"')}${field('password','Password','','password',`required maxlength="200" autocomplete="${needsSetup?'new-password':'current-password'}"`)}<button class="btn primary" type="submit">${needsSetup?'Create workspace':'Sign in'} ${icon('arrow')}</button></form></main>`;
+  $('#app').innerHTML=`<div class="auth-appearance">${themePicker()}</div><main class="auth-page" id="main">${brand}<p class="eyebrow">Meeting agent</p><h1>${needsSetup?'Create your private workspace':'Welcome back'}</h1><form id="auth-form"><div class="form-error" role="alert"></div>${field('name','Username','','text','required minlength="2" maxlength="60" autocomplete="username"')}${field('password','Password','','password',`required maxlength="200" autocomplete="${needsSetup?'new-password':'current-password'}"`)}<button class="btn primary" type="submit">${needsSetup?'Create workspace':'Sign in'} ${icon('arrow')}</button></form>
+    <p><a class="inline-link" href="/privacy" target="_blank" rel="noopener">Privacy policy</a></p></main>`;
   $('#auth-form').onsubmit=async e=>{e.preventDefault();const b=$('button',e.target);b.disabled=true;try{const d=await api(needsSetup?'/auth/setup':'/auth/login','POST',Object.fromEntries(new FormData(e.target)));state.user=d.user;await startOwner();}catch(err){$('.form-error',e.target).textContent=err.message;}finally{b.disabled=false;}};
 }
 function renderGuest() {

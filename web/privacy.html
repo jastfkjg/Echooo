@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="How Echooo handles meeting recordings, transcripts and Jira data, and how to manage your information.">
+  <title>Privacy policy · Echooo</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <script src="/static/theme.js"></script>
+  <link rel="stylesheet" href="/static/theme.css">
+  <link rel="stylesheet" href="/static/privacy.css">
+</head>
+<body id="top">
+  <header>
+    <a class="brand" href="/"><img src="/static/favicon.svg" width="34" height="34" alt="">Echooo</a>
+    <a href="/">Open Echooo <span aria-hidden="true">→</span></a>
+  </header>
+  <main>
+    <div class="intro">
+      <h1>Privacy policy</h1>
+      <p>Last updated <time datetime="2026-12-17">December 17, 2026</time></p>
+    </div>
+    <div class="layout">
+      <nav aria-label="On this page">
+        <a href="#meetings">Meetings and accounts</a>
+        <a href="#jira">Jira Cloud</a>
+        <a href="#providers">Who receives data</a>
+        <a href="#retention">Storage and deletion</a>
+        <a href="#choices">Your choices</a>
+        <a href="#contact">Contact</a>
+      </nav>
+      <article>
+        <p class="lead">This policy covers the Echooo team’s hosted meeting assistant at
+          echooo.jastcraft.com. It applies to workspace owners, guests, meeting participants
+          and people named in connected Jira projects.</p>
+
+        <section id="meetings">
+          <h2>Meetings and accounts</h2>
+          <p>When a host records a meeting, Echooo processes audio, speaker labels, timestamps,
+            transcripts and notes. We use this information to generate summaries, suggest
+            questions, identify action items and prepare follow-ups. Hosts can review and
+            correct the results. Before recording, hosts should inform participants and
+            obtain any required consent.</p>
+          <p>If you use chat or project knowledge, Echooo stores messages, text extracted
+            from uploaded files and saved facts to answer questions and provide context
+            in later conversations.</p>
+          <p>We use usernames, hashed passwords and session cookies to manage access.
+            We keep activity records to troubleshoot errors and track changes. Your browser
+            stores preferences such as sidebar width and may keep unsent Jira comment drafts
+            for the current tab.</p>
+        </section>
+
+        <section id="jira">
+          <h2>Jira Cloud</h2>
+          <p>Connecting Jira is optional. You sign in with Atlassian and choose which site
+            to authorize. Echooo receives OAuth tokens, encrypts them before storage and
+            uses them to maintain access. Your Atlassian password stays with Atlassian.</p>
+          <p>To find matching issues, suggest assignees and check progress, we read and
+            store site and project identifiers, issue keys, summaries, statuses, due dates,
+            account IDs and display names. We also keep project bindings, drafts, links
+            and a record of approved changes.</p>
+          <p>Echooo can check linked issues automatically when tracking is enabled.
+            Creating or updating an issue or posting a comment requires your approval.
+            People with access to the issue in Jira may see the content you approve.</p>
+          <p>In <a href="/#connections">Connections</a>, choose <strong>Unbind</strong>
+            to stop tracking one project or <strong>Disconnect</strong> to remove your
+            stored Jira authorization and project bindings. You can also revoke access
+            in your Atlassian account under <strong>Connected apps</strong>. Disconnecting
+            leaves existing Jira issues, comments and previously saved meeting records in place.</p>
+        </section>
+
+        <section id="providers">
+          <h2>Who receives data</h2>
+          <p>Workspace owners can access their meeting records. Participants may hear or
+            see answers and recaps shared in a meeting. The Echooo team may access data
+            to operate the service, investigate problems and respond to requests.</p>
+          <p>We use Tencent Cloud to host this service in Shanghai, China. Depending on the
+            features enabled, transcription services such as AssemblyAI receive audio,
+            language model providers receive relevant text and project context, and voice
+            providers receive text to speak or voice samples you submit. Providers may
+            process data in other countries.</p>
+          <p>For Jira follow-ups, a language model may receive meeting excerpts alongside
+            issue keys, titles, statuses, assignees and due dates to match discussion to
+            open work. Atlassian processes the data sent to Jira under its
+            <a href="https://www.atlassian.com/legal/privacy-policy">privacy policy</a>.</p>
+        </section>
+
+        <section id="retention">
+          <h2>Storage and deletion</h2>
+          <p>Echooo keeps recordings, transcripts, project knowledge and linked issue
+            information so you can revisit past work. These records can remain in the
+            workspace until the owner or service operator removes them. Ending a meeting
+            does not delete it.</p>
+          <p>Deleting a record from the active workspace does not erase existing backups,
+            downloaded copies or records held by other services. Copies may remain in
+            backups until those backups are removed. Service providers apply their own
+            retention policies.</p>
+        </section>
+
+        <section id="choices">
+          <h2>Your choices</h2>
+          <p>Workspace owners can use <strong>Settings → Export data</strong> to download
+            a JSON export. Audio is available separately from each recording. You can
+            correct meeting records and delete individual recordings or entire meetings
+            from the meeting page.</p>
+          <p>If you participated in a meeting, contact the host to request access,
+            a correction or deletion. For information already posted to Jira, contact
+            the Jira project administrator.</p>
+        </section>
+
+        <section id="contact">
+          <h2>Contact</h2>
+          <p>For privacy questions or requests to access, correct or delete your data,
+            email the Echooo team at <a href="mailto:zhou.zilong@qq.com">zhou.zilong@qq.com</a>.
+            Include the workspace name and meeting date if relevant. Please leave out
+            passwords, access tokens and recordings.</p>
+          <p>We will post changes to this policy here and update the date above.</p>
+        </section>
+      </article>
+    </div>
+  </main>
+  <footer><span>Echooo</span><a href="#top">Back to top ↑</a></footer>
+</body>
+</html>

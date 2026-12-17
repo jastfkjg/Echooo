@@ -16,6 +16,7 @@ test('setup, disconnected, verified and expired grants show distinct actions and
   assert.match(setup,/Setup required/);
   assert.doesNotMatch(setup,/id="(connect|bind|test)-jira"/);
   const disconnected=connectionContent({...empty,configured:true},domains);
+  assert.ok(disconnected.includes('href="/privacy#jira"'));
   assert.match(disconnected,/id="connect-jira"/);
   const valid=connectionContent({...connected,check:{checked_at:1700000000,status:'ok',message:'Verified.'}},domains);
   assert.match(valid,/Last checked <time datetime="2023-11-14T22:13:20.000Z"/);

@@ -116,6 +116,10 @@ def create_app(settings: Settings | None = None, store: db.Store | None = None) 
     async def index():
         return FileResponse(ROOT / "web" / "index.html")
 
+    @app.api_route("/privacy", methods=["GET", "HEAD"], include_in_schema=False)
+    async def privacy():
+        return FileResponse(ROOT / "web" / "privacy.html")
+
     @app.get("/health")
     async def health():
         return {"status": "ok", "version": "0.2.0"}

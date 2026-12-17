@@ -58,6 +58,7 @@ export function connectionContent(state, domains) {
       <div><div class="jc-title"><h2 id="jc-service">Jira Cloud</h2>
         <span class="jc-state${!configured||!connected?'':problem?' is-error':' is-ok'}">${status}</span></div>
         <p>${message}</p>
+        <small><a href="/privacy#jira" target="_blank" rel="noopener">How Echooo uses Jira data</a></small>
         ${connected&&configured?`<small>${stamp}</small>`:''}
         ${connected&&configured&&check?`<p class="jc-result${problem?' is-error':''}" role="status">${esc(check.message)}</p>`:''}
       </div>

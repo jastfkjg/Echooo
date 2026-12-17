@@ -39,6 +39,19 @@ def client(app):
         yield client
 
 
+def test_privacy_policy_is_public_before_sign_in(app):
+    with TestClient(app, follow_redirects=False) as visitor:
+        page = visitor.get("/privacy")
+        assert page.status_code == 200
+        assert page.headers["content-type"].startswith("text/html")
+        assert "<h1>Privacy policy</h1>" in page.text
+        assert '<section id="jira">' in page.text
+        assert 'href="mailto:' in page.text
+        assert "set-cookie" not in page.headers
+        assert visitor.head("/privacy").status_code == 200
+        assert visitor.get("/static/privacy.css").status_code == 200
+
+
 def domain(client, name):
     r = client.post('/api/domains', json={'name':name, 'description':'user-defined'})
     assert r.status_code == 201, r.text
